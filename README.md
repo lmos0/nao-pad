@@ -36,7 +36,7 @@ export COOKIE_SECURE=false
 go run .
 ```
 
-Na inicialização, o schema em `internal/db/schema.sql` é aplicado automaticamente de forma idempotente (`pg_trgm`, tabela `notes`, coluna `search_vector` e índices GIN).
+Na inicialização, as migrations em `internal/db/migrations/` são aplicadas automaticamente de forma sequencial e idempotente (`pg_trgm`, `unaccent`, configuração `portuguese_unaccent`, tabela `notes`, coluna `search_vector` e índices GIN).
 
 ## Deploy no Render + Neon
 

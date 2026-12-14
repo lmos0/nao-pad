@@ -28,8 +28,12 @@ func TestPostgresStoreLifecycleAndPortugueseSearch(t *testing.T) {
 	}
 	t.Cleanup(store.Close)
 
+	// Run Migrate twice to verify idempotency.
 	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate failed: %v", err)
+		t.Fatalf("first Migrate failed: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("second Migrate failed: %v", err)
 	}
 
 	pathA := note.MustParseNotePath("ci/integracao/fts")
@@ -76,8 +80,9 @@ func TestPostgresStoreLifecycleAndPortugueseSearch(t *testing.T) {
 		t.Fatalf("expected at least 2 summaries, got %d", len(summaries))
 	}
 
-	// 4. Portuguese FTS stemming ("anotacao" matches "Anotações") + XSS-safe ts_headline
-	ftsResults, err := store.Search(ctx, "anotacao portugues")
+	// 4. Accent-insensitive Portuguese FTS ("anotacoes portugues" matches "Anotações" + "português")
+	//    and preserves accents + escapes XSS in ts_headline.
+	ftsResults, err := store.Search(ctx, "anotacoes portugues")
 	if err != nil {
 		t.Fatalf("Search FTS failed: %v", err)
 	}
@@ -85,14 +90,23 @@ func TestPostgresStoreLifecycleAndPortugueseSearch(t *testing.T) {
 		t.Fatalf("expected pathA as top FTS result, got %+v", ftsResults)
 	}
 	snippet := string(ftsResults[0].SnippetHTML)
-	if !strings.Contains(snippet, "<mark>") {
-		t.Fatalf("expected <mark> highlight in snippet, got %q", snippet)
+	if !strings.Contains(snippet, "<mark>português</mark>") {
+		t.Fatalf("expected accented <mark>português</mark> highlight in snippet, got %q", snippet)
 	}
 	if strings.Contains(snippet, "<script>") {
 		t.Fatalf("raw <script> tag leaked in snippet: %q", snippet)
 	}
 
-	// 5. Partial-word trigram search ("feteir" matches "cafeteira")
+	// 5. Portuguese stemming ("estudar busca" matches "Estudando buscas")
+	stemResults, err := store.Search(ctx, "estudar busca")
+	if err != nil {
+		t.Fatalf("Search stemming failed: %v", err)
+	}
+	if len(stemResults) == 0 || stemResults[0].Path.String() != pathA.String() {
+		t.Fatalf("expected pathA from Portuguese stemming search, got %+v", stemResults)
+	}
+
+	// 6. Partial-word trigram search ("feteir" matches "cafeteira", "portug" matches "português")
 	trigramResults, err := store.Search(ctx, "feteir")
 	if err != nil {
 		t.Fatalf("Search trigram failed: %v", err)
@@ -101,7 +115,15 @@ func TestPostgresStoreLifecycleAndPortugueseSearch(t *testing.T) {
 		t.Fatalf("expected pathB from trigram partial search, got %+v", trigramResults)
 	}
 
-	// 6. Delete removes the note
+	unaccentPartial, err := store.Search(ctx, "portug")
+	if err != nil {
+		t.Fatalf("Search unaccent partial failed: %v", err)
+	}
+	if len(unaccentPartial) == 0 || unaccentPartial[0].Path.String() != pathA.String() {
+		t.Fatalf("expected pathA from unaccent partial search, got %+v", unaccentPartial)
+	}
+
+	// 7. Delete removes the note
 	if err := store.Delete(ctx, pathA); err != nil {
 		t.Fatalf("Delete pathA failed: %v", err)
 	}

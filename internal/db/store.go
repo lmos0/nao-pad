@@ -2,11 +2,14 @@ package db
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"errors"
 	"fmt"
 	"html"
 	"html/template"
+	"io/fs"
+	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,8 +19,8 @@ import (
 	"nao-pad/internal/note"
 )
 
-//go:embed schema.sql
-var schemaSQL string
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
 
 const (
 	hlStartToken = "___NAOPAD_HL_START___"
@@ -60,9 +63,76 @@ func NewPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore, 
 	return &PostgresStore{pool: pool}, nil
 }
 
+// Migrate applies pending append-only SQL migrations in lexical order.
 func (s *PostgresStore) Migrate(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, schemaSQL); err != nil {
-		return fmt.Errorf("apply initial schema: %w", err)
+	if _, err := s.pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`); err != nil {
+		return fmt.Errorf("create schema_migrations table: %w", err)
+	}
+
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return fmt.Errorf("read embedded migrations: %w", err)
+	}
+
+	versions := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		versions = append(versions, entry.Name())
+	}
+	sort.Strings(versions)
+
+	for _, version := range versions {
+		if err := s.applyMigrationIfPending(ctx, version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *PostgresStore) applyMigrationIfPending(ctx context.Context, version string) error {
+	var alreadyApplied bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)
+	`, version).Scan(&alreadyApplied)
+	if err != nil {
+		return fmt.Errorf("check migration %s: %w", version, err)
+	}
+	if alreadyApplied {
+		return nil
+	}
+
+	sqlBytes, err := migrationsFS.ReadFile(path.Join("migrations", version))
+	if err != nil {
+		return fmt.Errorf("read migration %s: %w", version, err)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin migration %s: %w", version, err)
+	}
+	defer func() {
+		// Rollback is a no-op after a successful Commit.
+		_ = tx.Rollback(ctx)
+	}()
+
+	if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
+		return fmt.Errorf("exec migration %s: %w", version, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO schema_migrations (version) VALUES ($1)
+		ON CONFLICT (version) DO NOTHING
+	`, version); err != nil {
+		return fmt.Errorf("record migration %s: %w", version, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit migration %s: %w", version, err)
 	}
 	return nil
 }
@@ -175,27 +245,30 @@ func (s *PostgresStore) Search(ctx context.Context, query string) ([]note.Search
 
 	rows, err := s.pool.Query(ctx, `
 		WITH q AS (
-			SELECT websearch_to_tsquery('portuguese', $1) AS tsq
+			SELECT
+				websearch_to_tsquery('public.portuguese_unaccent'::regconfig, $1) AS tsq,
+				public.immutable_unaccent($1) AS unaccented_query,
+				public.immutable_unaccent($2) AS unaccented_like
 		)
 		SELECT
 			n.path,
 			n.title,
 			n.updated_at,
-			ts_headline('portuguese', n.content, q.tsq, $3) AS snippet,
+			ts_headline('public.portuguese_unaccent'::regconfig, n.content, q.tsq, $3) AS snippet,
 			(
 				ts_rank_cd(n.search_vector, q.tsq) * 2.0 +
 				GREATEST(
-					similarity(n.title, $1),
-					similarity(n.path, $1),
-					similarity(left(n.content, 500), $1) * 0.5
+					similarity(public.immutable_unaccent(n.title), q.unaccented_query),
+					similarity(public.immutable_unaccent(n.path), q.unaccented_query),
+					similarity(left(public.immutable_unaccent(n.content), 500), q.unaccented_query) * 0.5
 				)
 			) AS rank
 		FROM notes n, q
 		WHERE
 			(q.tsq <> ''::tsquery AND n.search_vector @@ q.tsq)
-			OR n.title ILIKE $2 ESCAPE '\'
-			OR n.path ILIKE $2 ESCAPE '\'
-			OR n.content ILIKE $2 ESCAPE '\'
+			OR public.immutable_unaccent(n.title) ILIKE q.unaccented_like ESCAPE '\'
+			OR public.immutable_unaccent(n.path) ILIKE q.unaccented_like ESCAPE '\'
+			OR public.immutable_unaccent(n.content) ILIKE q.unaccented_like ESCAPE '\'
 		ORDER BY rank DESC, n.updated_at DESC
 		LIMIT $4
 	`, trimmed, likePattern, headlineOpts, maxSearchResults)
