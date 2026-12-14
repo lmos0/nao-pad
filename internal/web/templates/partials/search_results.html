@@ -9,12 +9,12 @@
     {{range .Results}}
       <li>
         <a
-          class="note-item-link {{if eq .Path $.CurrentPath}}active{{end}}"
-          href="/{{.Path}}"
+          class="note-item-link {{if eq .Path.String $.CurrentPath}}active{{end}}"
+          href="/{{.Path.String}}"
         >
           <div class="note-item-title">{{.Title}}</div>
           <div class="note-item-meta">
-            <span class="note-item-path">/{{.Path}}</span>
+            <span class="note-item-path">/{{.Path.String}}</span>
             <span class="note-item-time">{{formatTime .UpdatedAt}}</span>
           </div>
           {{if .SnippetHTML}}

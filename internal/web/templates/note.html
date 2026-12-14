@@ -28,7 +28,7 @@
             id="mode-edit-btn"
             type="button"
             role="tab"
-            class="mode-tab {{if ne .Mode "preview"}}active{{end}}"
+            class="mode-tab {{if not .Mode.IsPreview}}active{{end}}"
             data-mode-btn="edit"
             title="Modo edição (⌘E / Ctrl+E)"
           >Editar</button>
@@ -36,7 +36,7 @@
             id="mode-preview-btn"
             type="button"
             role="tab"
-            class="mode-tab {{if eq .Mode "preview"}}active{{end}}"
+            class="mode-tab {{if .Mode.IsPreview}}active{{end}}"
             data-mode-btn="preview"
             hx-post="/_partials/preview"
             hx-include="#note-editor"
@@ -61,13 +61,13 @@
         data-note-path="{{.NotePath}}"
         placeholder="Comece a escrever… (a primeira linha vira o título da nota)"
         spellcheck="true"
-        {{if eq .Mode "preview"}}hidden{{else}}autofocus{{end}}
+        {{if .Mode.IsPreview}}hidden{{else}}autofocus{{end}}
       >{{.Content}}</textarea>
 
       <div
         id="markdown-preview"
         class="preview-wrap"
-        {{if ne .Mode "preview"}}hidden{{end}}
+        {{if not .Mode.IsPreview}}hidden{{end}}
       >
         {{template "markdown_preview" .Preview}}
       </div>

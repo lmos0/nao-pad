@@ -4,78 +4,80 @@ import (
 	"sort"
 	"strings"
 
-	"nao-pad/internal/db"
+	"nao-pad/internal/note"
 )
 
-// TreeNode represents either a folder, a note, or both when a note path also
-// has nested child notes (e.g. "trabalho" and "trabalho/roadmap").
+// TreeNode represents a folder, a note, or both when a note path also has
+// nested child notes (for example, "trabalho" and "trabalho/roadmap").
 type TreeNode struct {
 	Name     string
 	FullPath string
-	Note     *db.NoteSummary
+	Note     *note.Summary
 	Children []*TreeNode
 	Open     bool
 }
 
-// BuildNoteTree turns a flat list of notes into a hierarchical tree grouped by
-// path segments. Folders along currentPath are expanded by default.
-func BuildNoteTree(notes []db.NoteSummary, currentPath string) []*TreeNode {
+// BuildNoteTree turns a flat list of note summaries into a hierarchical tree
+// grouped by path segments without mutating the input slice.
+func BuildNoteTree(summaries []note.Summary, currentPath string) []*TreeNode {
 	root := &TreeNode{}
 
-	for i := range notes {
-		n := notes[i]
-		segs := strings.Split(n.Path, "/")
-		curr := root
-		var prefix []string
-		for idx, seg := range segs {
-			prefix = append(prefix, seg)
-			full := strings.Join(prefix, "/")
-			child := findChild(curr.Children, seg)
-			if child == nil {
-				child = &TreeNode{
-					Name:     seg,
-					FullPath: full,
-				}
-				curr.Children = append(curr.Children, child)
-			}
-			if idx == len(segs)-1 {
-				noteCopy := n
-				child.Note = &noteCopy
-			}
-			curr = child
-		}
+	for i := range summaries {
+		insertSummaryIntoTree(root, summaries[i])
 	}
 
 	sortAndExpand(root, currentPath)
 	return root.Children
 }
 
-func findChild(children []*TreeNode, name string) *TreeNode {
-	for _, c := range children {
-		if c.Name == name {
-			return c
+func insertSummaryIntoTree(root *TreeNode, summary note.Summary) {
+	segments := summary.Path.Segments()
+	current := root
+	prefix := make([]string, 0, len(segments))
+
+	for idx, segment := range segments {
+		prefix = append(prefix, segment)
+		child := findOrCreateChild(current, segment, strings.Join(prefix, "/"))
+		if idx == len(segments)-1 {
+			summaryCopy := summary
+			child.Note = &summaryCopy
+		}
+		current = child
+	}
+}
+
+func findOrCreateChild(parent *TreeNode, name, fullPath string) *TreeNode {
+	for _, existing := range parent.Children {
+		if existing.Name == name {
+			return existing
 		}
 	}
-	return nil
+	child := &TreeNode{
+		Name:     name,
+		FullPath: fullPath,
+	}
+	parent.Children = append(parent.Children, child)
+	return child
 }
 
 func sortAndExpand(node *TreeNode, currentPath string) {
 	sort.Slice(node.Children, func(i, j int) bool {
-		a, b := node.Children[i], node.Children[j]
-		aFolder := len(a.Children) > 0
-		bFolder := len(b.Children) > 0
-		if aFolder != bFolder {
-			return aFolder
+		left, right := node.Children[i], node.Children[j]
+		leftIsFolder := len(left.Children) > 0
+		rightIsFolder := len(right.Children) > 0
+		if leftIsFolder != rightIsFolder {
+			return leftIsFolder
 		}
-		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+		return strings.ToLower(left.Name) < strings.ToLower(right.Name)
 	})
 
-	for _, c := range node.Children {
-		if len(c.Children) > 0 {
-			if currentPath == c.FullPath || strings.HasPrefix(currentPath, c.FullPath+"/") {
-				c.Open = true
-			}
-			sortAndExpand(c, currentPath)
+	for _, child := range node.Children {
+		if len(child.Children) == 0 {
+			continue
 		}
+		if currentPath == child.FullPath || strings.HasPrefix(currentPath, child.FullPath+"/") {
+			child.Open = true
+		}
+		sortAndExpand(child, currentPath)
 	}
 }

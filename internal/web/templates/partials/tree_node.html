@@ -15,7 +15,7 @@
       </summary>
       <ul class="tree-children">
         {{range .Node.Children}}
-          {{template "tree_node" (dict "Node" . "CurrentPath" $.CurrentPath)}}
+          {{template "tree_node" (treeCtx . $.CurrentPath)}}
         {{end}}
       </ul>
     </details>

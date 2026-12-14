@@ -42,7 +42,7 @@
       <button
         type="button"
         role="tab"
-        class="view-tab {{if ne .View "tree"}}active{{end}}"
+        class="view-tab {{if not .View.IsTree}}active{{end}}"
         data-view-tab="list"
         hx-get="/_partials/notes?view=list"
         hx-vals="js:{current: document.body.dataset.currentPath || ''}"
@@ -51,7 +51,7 @@
       <button
         type="button"
         role="tab"
-        class="view-tab {{if eq .View "tree"}}active{{end}}"
+        class="view-tab {{if .View.IsTree}}active{{end}}"
         data-view-tab="tree"
         hx-get="/_partials/notes?view=tree"
         hx-vals="js:{current: document.body.dataset.currentPath || ''}"
