@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,10 +25,11 @@ COOKIE_SECURE=false
 		t.Fatal(err)
 	}
 
-	// Ensure clean env for test keys
-	for _, k := range []string{"DATABASE_URL", "PASSWORD_HASH", "SESSION_SECRET", "COOKIE_SECURE"} {
-		t.Setenv(k, "")
-		_ = os.Unsetenv(k)
+	for _, key := range []string{"DATABASE_URL", "PASSWORD_HASH", "SESSION_SECRET", "COOKIE_SECURE"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := loadDotEnv(envPath); err != nil {
@@ -36,5 +40,40 @@ COOKIE_SECURE=false
 	}
 	if _, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL")); err != nil {
 		t.Fatalf("pgxpool.ParseConfig failed on Neon URL with channel_binding=require: %v", err)
+	}
+}
+
+func TestSecretRedactedInLogs(t *testing.T) {
+	t.Parallel()
+
+	secret := NewSecret("super-sensitive-password-hash")
+	if secret.String() != "[REDACTED]" {
+		t.Fatalf("String() = %q, want [REDACTED]", secret.String())
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	logger.Info("config_loaded", slog.Any("password_hash", secret))
+
+	logged := buf.String()
+	if strings.Contains(logged, "super-sensitive") {
+		t.Fatalf("secret leaked in structured log: %s", logged)
+	}
+	if !strings.Contains(logged, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in structured log: %s", logged)
+	}
+}
+
+func TestValidateRequiredRejectsMissingAndShortSecret(t *testing.T) {
+	t.Parallel()
+
+	if err := validateRequired("", "", ""); err == nil {
+		t.Fatal("expected error for missing env vars")
+	}
+	if err := validateRequired("postgres://localhost/db", "$2a$12$hash", "short"); err == nil {
+		t.Fatal("expected error for short SESSION_SECRET")
+	}
+	if err := validateRequired("postgres://localhost/db", "$2a$12$hash", "0123456789abcdef"); err != nil {
+		t.Fatalf("unexpected error for valid config: %v", err)
 	}
 }
