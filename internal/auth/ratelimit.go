@@ -6,7 +6,15 @@ import (
 	"time"
 )
 
-type bucket struct {
+const (
+	defaultLoginBurst          = 5
+	defaultLoginRatePerMinute  = 5
+	rateLimiterCleanupInterval = 5 * time.Minute
+	rateLimiterStaleTTL        = 30 * time.Minute
+	maxTrackedIPBuckets        = 4_096
+)
+
+type tokenBucket struct {
 	tokens   float64
 	lastSeen time.Time
 }
@@ -14,77 +22,86 @@ type bucket struct {
 // RateLimiter implements an in-memory per-IP token bucket limiter.
 type RateLimiter struct {
 	mu           sync.Mutex
-	buckets      map[string]*bucket
+	buckets      map[string]*tokenBucket
 	capacity     float64
 	refillPerSec float64
 	staleAfter   time.Duration
 	lastCleanup  time.Time
-	nowFunc      func() time.Time
+	clock        func() time.Time
 }
 
-// NewRateLimiter creates a limiter allowing `burst` immediate attempts and refilling
-// `ratePerMinute` attempts per minute per IP.
-func NewRateLimiter(burst int, ratePerMinute float64) *RateLimiter {
+// NewRateLimiter creates a limiter allowing burst immediate attempts and
+// refilling ratePerMinute attempts per minute per IP.
+func NewRateLimiter(burst int, ratePerMinute float64, clock func() time.Time) *RateLimiter {
 	if burst < 1 {
 		burst = 1
 	}
 	if ratePerMinute <= 0 {
-		ratePerMinute = 5
+		ratePerMinute = defaultLoginRatePerMinute
+	}
+	if clock == nil {
+		clock = utcNow
 	}
 	return &RateLimiter{
-		buckets:      make(map[string]*bucket),
+		buckets:      make(map[string]*tokenBucket),
 		capacity:     float64(burst),
 		refillPerSec: ratePerMinute / 60.0,
-		staleAfter:   30 * time.Minute,
-		lastCleanup:  time.Now(),
-		nowFunc:      time.Now,
+		staleAfter:   rateLimiterStaleTTL,
+		lastCleanup:  clock().UTC(),
+		clock:        clock,
 	}
 }
 
-// Allow consumes one token for the given key. When rejected, retryAfter indicates
-// how long until the next token becomes available.
-func (rl *RateLimiter) Allow(key string) (bool, time.Duration) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
+// Allow consumes one token for the given key. When rejected, retryAfter
+// indicates how long until the next token becomes available.
+func (l *RateLimiter) Allow(key string) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
-	now := rl.nowFunc()
-	if now.Sub(rl.lastCleanup) > 5*time.Minute || len(rl.buckets) > 4096 {
-		rl.cleanupLocked(now)
+	now := l.clock().UTC()
+	if now.Sub(l.lastCleanup) > rateLimiterCleanupInterval || len(l.buckets) > maxTrackedIPBuckets {
+		l.cleanupLocked(now)
 	}
 
-	b, ok := rl.buckets[key]
-	if !ok {
-		b = &bucket{
-			tokens:   rl.capacity,
-			lastSeen: now,
-		}
-		rl.buckets[key] = b
+	entry := l.getOrCreateBucketLocked(key, now)
+	elapsedSeconds := now.Sub(entry.lastSeen).Seconds()
+	if elapsedSeconds > 0 {
+		entry.tokens = math.Min(l.capacity, entry.tokens+elapsedSeconds*l.refillPerSec)
+		entry.lastSeen = now
 	}
 
-	elapsed := now.Sub(b.lastSeen).Seconds()
-	if elapsed > 0 {
-		b.tokens = math.Min(rl.capacity, b.tokens+elapsed*rl.refillPerSec)
-		b.lastSeen = now
-	}
-
-	if b.tokens >= 1.0 {
-		b.tokens -= 1.0
+	if entry.tokens >= 1.0 {
+		entry.tokens -= 1.0
 		return true, 0
 	}
 
-	needed := 1.0 - b.tokens
-	waitSec := math.Ceil(needed / rl.refillPerSec)
-	if waitSec < 1 {
-		waitSec = 1
-	}
-	return false, time.Duration(waitSec) * time.Second
+	neededTokens := 1.0 - entry.tokens
+	waitSeconds := math.Max(1, math.Ceil(neededTokens/l.refillPerSec))
+	return false, time.Duration(waitSeconds) * time.Second
 }
 
-func (rl *RateLimiter) cleanupLocked(now time.Time) {
-	for k, b := range rl.buckets {
-		if now.Sub(b.lastSeen) > rl.staleAfter {
-			delete(rl.buckets, k)
+func (l *RateLimiter) getOrCreateBucketLocked(key string, now time.Time) *tokenBucket {
+	entry, ok := l.buckets[key]
+	if ok {
+		return entry
+	}
+	entry = &tokenBucket{
+		tokens:   l.capacity,
+		lastSeen: now,
+	}
+	l.buckets[key] = entry
+	return entry
+}
+
+func (l *RateLimiter) cleanupLocked(now time.Time) {
+	for key, entry := range l.buckets {
+		if now.Sub(entry.lastSeen) > l.staleAfter {
+			delete(l.buckets, key)
 		}
 	}
-	rl.lastCleanup = now
+	l.lastCleanup = now
+}
+
+func utcNow() time.Time {
+	return time.Now().UTC()
 }
