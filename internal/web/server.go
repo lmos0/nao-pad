@@ -50,7 +50,6 @@ type Server struct {
 	markdown     *MarkdownRenderer
 	templates    *templateSet
 	logger       *slog.Logger
-	clock        func() time.Time
 	assetVersion string
 	handler      http.Handler
 }
@@ -82,7 +81,6 @@ func NewServer(store NoteStore, authManager *auth.Manager, opts ServerOptions) (
 		markdown:     markdown,
 		templates:    templates,
 		logger:       logger,
-		clock:        clock,
 		assetVersion: computeAssetVersion(),
 	}
 

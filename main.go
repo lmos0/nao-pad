@@ -39,7 +39,8 @@ func main() {
 
 	if *secretFlag {
 		if err := runGenerateSecret(); err != nil {
-			fmt.Fprintf(os.Stderr, "erro ao gerar segredo: %v\n", err)
+			// Best-effort CLI error output before exiting non-zero.
+			_, _ = fmt.Fprintf(os.Stderr, "erro ao gerar segredo: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -47,7 +48,8 @@ func main() {
 
 	if *hashFlag {
 		if err := runHashPassword(); err != nil {
-			fmt.Fprintf(os.Stderr, "erro ao gerar hash: %v\n", err)
+			// Best-effort CLI error output before exiting non-zero.
+			_, _ = fmt.Fprintf(os.Stderr, "erro ao gerar hash: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -74,7 +76,8 @@ func runGenerateSecret() error {
 }
 
 func runHashPassword() error {
-	fmt.Fprint(os.Stderr, "Digite a senha e pressione Enter: ")
+	// Prompt written to stderr so stdout only emits the generated bcrypt hash.
+	_, _ = fmt.Fprint(os.Stderr, "Digite a senha e pressione Enter: ")
 	scanner := bufio.NewScanner(os.Stdin)
 	if !scanner.Scan() {
 		if err := scanner.Err(); err != nil {

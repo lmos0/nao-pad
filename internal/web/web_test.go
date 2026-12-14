@@ -148,7 +148,11 @@ func newTestServer(t *testing.T) (*Server, *memoryStore, *http.Cookie) {
 	if location := recorder.Header().Get("Location"); location != "/projetos/app" {
 		t.Fatalf("expected redirect to /projetos/app, got %q", location)
 	}
-	cookies := recorder.Result().Cookies()
+	response := recorder.Result()
+	defer func() {
+		_ = response.Body.Close()
+	}()
+	cookies := response.Cookies()
 	if len(cookies) == 0 {
 		t.Fatal("expected session cookie after login")
 	}
