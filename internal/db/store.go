@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"nao-pad/internal/note"
 )
 
 //go:embed schema.sql
@@ -20,67 +22,47 @@ var schemaSQL string
 const (
 	hlStartToken = "___NAOPAD_HL_START___"
 	hlEndToken   = "___NAOPAD_HL_END___"
+
+	poolMaxConns         = 5
+	poolMinConns         = 0
+	poolMaxConnIdleTime  = 2 * time.Minute
+	poolMaxConnLifetime  = 30 * time.Minute
+	poolHealthCheckEvery = 1 * time.Minute
+	maxSearchResults     = 30
 )
 
-type Note struct {
-	Path      string    `json:"path"`
-	Title     string    `json:"title"`
-	Content   string    `json:"content"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-type NoteSummary struct {
-	Path      string    `json:"path"`
-	Title     string    `json:"title"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-type SearchResult struct {
-	Path        string
-	Title       string
-	SnippetHTML template.HTML
-	UpdatedAt   time.Time
-}
-
-type Store interface {
-	Get(ctx context.Context, notePath string) (*Note, error)
-	Upsert(ctx context.Context, notePath, content string) (*Note, error)
-	Delete(ctx context.Context, notePath string) error
-	List(ctx context.Context) ([]NoteSummary, error)
-	Search(ctx context.Context, query string) ([]SearchResult, error)
-	Close()
-}
-
+// PostgresStore implements note persistence and Portuguese FTS + trigram search.
 type PostgresStore struct {
 	pool *pgxpool.Pool
 }
 
 func NewPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore, error) {
-	cfg, err := pgxpool.ParseConfig(databaseURL)
+	poolConfig, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
+		return nil, fmt.Errorf("parse database url: %w", err)
 	}
-	// Tuned for Neon serverless autosuspend + Render free tier.
-	cfg.MaxConns = 5
-	cfg.MinConns = 0
-	cfg.MaxConnIdleTime = 2 * time.Minute
-	cfg.MaxConnLifetime = 30 * time.Minute
-	cfg.HealthCheckPeriod = 1 * time.Minute
 
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	// Tuned for Neon serverless autosuspend and Render free tier limits.
+	poolConfig.MaxConns = poolMaxConns
+	poolConfig.MinConns = poolMinConns
+	poolConfig.MaxConnIdleTime = poolMaxConnIdleTime
+	poolConfig.MaxConnLifetime = poolMaxConnLifetime
+	poolConfig.HealthCheckPeriod = poolHealthCheckEvery
+
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
-		return nil, fmt.Errorf("conectar ao Postgres: %w", err)
+		return nil, fmt.Errorf("create postgres pool: %w", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("ping Postgres: %w", err)
+		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
 	return &PostgresStore{pool: pool}, nil
 }
 
 func (s *PostgresStore) Migrate(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, schemaSQL); err != nil {
-		return fmt.Errorf("executar migração inicial: %w", err)
+		return fmt.Errorf("apply initial schema: %w", err)
 	}
 	return nil
 }
@@ -89,25 +71,34 @@ func (s *PostgresStore) Close() {
 	s.pool.Close()
 }
 
-func (s *PostgresStore) Get(ctx context.Context, notePath string) (*Note, error) {
-	var n Note
+func (s *PostgresStore) Get(ctx context.Context, notePath note.NotePath) (*note.Note, error) {
+	var rawPath string
+	var result note.Note
 	err := s.pool.QueryRow(ctx, `
 		SELECT path, title, content, updated_at
 		FROM notes
 		WHERE path = $1
-	`, notePath).Scan(&n.Path, &n.Title, &n.Content, &n.UpdatedAt)
+	`, notePath.String()).Scan(&rawPath, &result.Title, &result.Content, &result.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, note.ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("buscar nota %q: %w", notePath, err)
+		return nil, fmt.Errorf("get note: %w", err)
 	}
-	return &n, nil
+
+	parsedPath, err := note.ParseNotePath(rawPath)
+	if err != nil {
+		return nil, fmt.Errorf("parse stored note path: %w", err)
+	}
+	result.Path = parsedPath
+	result.UpdatedAt = result.UpdatedAt.UTC()
+	return &result, nil
 }
 
-func (s *PostgresStore) Upsert(ctx context.Context, notePath, content string) (*Note, error) {
-	title := ExtractTitle(content, notePath)
-	var n Note
+func (s *PostgresStore) Upsert(ctx context.Context, notePath note.NotePath, content string) (*note.Note, error) {
+	title := note.ExtractTitle(content, notePath)
+	var rawPath string
+	var result note.Note
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO notes (path, title, content, updated_at)
 		VALUES ($1, $2, $3, NOW())
@@ -116,53 +107,66 @@ func (s *PostgresStore) Upsert(ctx context.Context, notePath, content string) (*
 		    content = EXCLUDED.content,
 		    updated_at = NOW()
 		RETURNING path, title, content, updated_at
-	`, notePath, title, content).Scan(&n.Path, &n.Title, &n.Content, &n.UpdatedAt)
+	`, notePath.String(), title, content).Scan(&rawPath, &result.Title, &result.Content, &result.UpdatedAt)
 	if err != nil {
-		return nil, fmt.Errorf("salvar nota %q: %w", notePath, err)
+		return nil, fmt.Errorf("upsert note: %w", err)
 	}
-	return &n, nil
+
+	parsedPath, err := note.ParseNotePath(rawPath)
+	if err != nil {
+		return nil, fmt.Errorf("parse stored note path: %w", err)
+	}
+	result.Path = parsedPath
+	result.UpdatedAt = result.UpdatedAt.UTC()
+	return &result, nil
 }
 
-func (s *PostgresStore) Delete(ctx context.Context, notePath string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM notes WHERE path = $1`, notePath)
-	if err != nil {
-		return fmt.Errorf("excluir nota %q: %w", notePath, err)
+func (s *PostgresStore) Delete(ctx context.Context, notePath note.NotePath) error {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM notes WHERE path = $1`, notePath.String()); err != nil {
+		return fmt.Errorf("delete note: %w", err)
 	}
 	return nil
 }
 
-func (s *PostgresStore) List(ctx context.Context) ([]NoteSummary, error) {
+func (s *PostgresStore) List(ctx context.Context) ([]note.Summary, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT path, title, updated_at
 		FROM notes
 		ORDER BY updated_at DESC
 	`)
 	if err != nil {
-		return nil, fmt.Errorf("listar notas: %w", err)
+		return nil, fmt.Errorf("list notes: %w", err)
 	}
 	defer rows.Close()
 
-	var notes []NoteSummary
+	summaries := make([]note.Summary, 0)
 	for rows.Next() {
-		var item NoteSummary
-		if err := rows.Scan(&item.Path, &item.Title, &item.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("ler linha de nota: %w", err)
+		var rawPath string
+		var item note.Summary
+		if err := rows.Scan(&rawPath, &item.Title, &item.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan note summary: %w", err)
 		}
-		notes = append(notes, item)
+		parsedPath, err := note.ParseNotePath(rawPath)
+		if err != nil {
+			return nil, fmt.Errorf("parse stored note path: %w", err)
+		}
+		item.Path = parsedPath
+		item.UpdatedAt = item.UpdatedAt.UTC()
+		summaries = append(summaries, item)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterar notas: %w", err)
+		return nil, fmt.Errorf("iterate note summaries: %w", err)
 	}
-	return notes, nil
+	return summaries, nil
 }
 
-func (s *PostgresStore) Search(ctx context.Context, query string) ([]SearchResult, error) {
-	q := strings.TrimSpace(query)
-	if q == "" {
+func (s *PostgresStore) Search(ctx context.Context, query string) ([]note.SearchResult, error) {
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
 		return nil, nil
 	}
 
-	likePattern := "%" + escapeLike(q) + "%"
+	likePattern := "%" + escapeLike(trimmed) + "%"
 	headlineOpts := fmt.Sprintf(
 		"StartSel=%s, StopSel=%s, MaxWords=26, MinWords=10, ShortWord=2, MaxFragments=2, FragmentDelimiter= ... ",
 		hlStartToken,
@@ -193,33 +197,40 @@ func (s *PostgresStore) Search(ctx context.Context, query string) ([]SearchResul
 			OR n.path ILIKE $2 ESCAPE '\'
 			OR n.content ILIKE $2 ESCAPE '\'
 		ORDER BY rank DESC, n.updated_at DESC
-		LIMIT 30
-	`, q, likePattern, headlineOpts)
+		LIMIT $4
+	`, trimmed, likePattern, headlineOpts, maxSearchResults)
 	if err != nil {
-		return nil, fmt.Errorf("pesquisar notas: %w", err)
+		return nil, fmt.Errorf("search notes: %w", err)
 	}
 	defer rows.Close()
 
-	var results []SearchResult
+	results := make([]note.SearchResult, 0)
 	for rows.Next() {
-		var r SearchResult
+		var rawPath string
 		var rawSnippet string
 		var rank float64
-		if err := rows.Scan(&r.Path, &r.Title, &r.UpdatedAt, &rawSnippet, &rank); err != nil {
-			return nil, fmt.Errorf("ler resultado da busca: %w", err)
+		var item note.SearchResult
+		if err := rows.Scan(&rawPath, &item.Title, &item.UpdatedAt, &rawSnippet, &rank); err != nil {
+			return nil, fmt.Errorf("scan search result: %w", err)
 		}
-		r.SnippetHTML = formatHeadlineHTML(rawSnippet)
-		results = append(results, r)
+		parsedPath, err := note.ParseNotePath(rawPath)
+		if err != nil {
+			return nil, fmt.Errorf("parse stored note path: %w", err)
+		}
+		item.Path = parsedPath
+		item.UpdatedAt = item.UpdatedAt.UTC()
+		item.SnippetHTML = formatHeadlineHTML(rawSnippet)
+		results = append(results, item)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterar resultados da busca: %w", err)
+		return nil, fmt.Errorf("iterate search results: %w", err)
 	}
 	return results, nil
 }
 
-func escapeLike(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
+func escapeLike(input string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return replacer.Replace(input)
 }
 
 // formatHeadlineHTML escapes raw content first to prevent XSS, then turns the
