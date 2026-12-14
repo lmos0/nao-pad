@@ -51,8 +51,15 @@ Na inicialização, o schema em `internal/db/schema.sql` é aplicado automaticam
    - `TRUST_PROXY`: `true`
 5. O health check usa `/login`, mantendo todas as demais rotas protegidas.
 
-## Testes
+## Testes e CI (GitHub Actions)
 
 ```bash
-go test ./...
+go test -race ./...
+# Teste de integração contra Postgres real (FTS em português + pg_trgm):
+go test -race -tags=integration ./internal/db/...
 ```
+
+O workflow em `.github/workflows/ci.yml` executa automaticamente em `push` e `pull_request` na `main`:
+- `gofmt`, `go vet`, `golangci-lint`, `go test -race`, `govulncheck` e validação do `Dockerfile`;
+- testes de integração contra um container Postgres 16 (validando `schema.sql`, FTS em português e `pg_trgm`);
+- disparo opcional do deploy no Render via `secrets.RENDER_DEPLOY_HOOK` (caso você desative o Auto-Deploy no painel do Render para publicar apenas quando o CI passar).

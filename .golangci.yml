@@ -1,0 +1,11 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - exhaustive
+    - sqlclosecheck
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
