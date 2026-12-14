@@ -1,0 +1,47 @@
+{{define "body"}}
+<div class="app-shell">
+  {{template "sidebar" .}}
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="mobile-menu-btn" class="btn btn-ghost mobile-menu-btn" type="button" aria-label="Abrir menu">☰</button>
+        <nav class="breadcrumb" aria-label="Caminho da nota">
+          <a href="/">~</a>
+          {{range $i, $c := .Breadcrumbs}}
+            <span>/</span>
+            {{if $c.IsLast}}
+              <span class="breadcrumb-current">{{$c.Name}}</span>
+            {{else}}
+              <a href="/{{$c.FullPath}}">{{$c.Name}}</a>
+            {{end}}
+          {{end}}
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <span id="save-status" class="save-status {{if .Exists}}saved{{end}}">
+          {{if .Exists}}Salvo · {{formatTime .UpdatedAt}}{{else}}Nova nota{{end}}
+        </span>
+        <button
+          id="delete-note-btn"
+          class="btn btn-danger"
+          type="button"
+          {{if not .Exists}}hidden{{end}}
+        >Excluir</button>
+      </div>
+    </header>
+
+    <div class="editor-wrap">
+      <textarea
+        id="note-editor"
+        class="editor"
+        data-note-path="{{.NotePath}}"
+        placeholder="Comece a escrever… (a primeira linha vira o título da nota)"
+        spellcheck="true"
+        autofocus
+      >{{.Content}}</textarea>
+    </div>
+  </main>
+</div>
+{{end}}

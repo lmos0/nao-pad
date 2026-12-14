@@ -1,0 +1,29 @@
+{{define "body"}}
+<main class="login-page">
+  <section class="login-card">
+    <h1 class="login-title">nao-pad</h1>
+    <p class="login-subtitle">Anotações pessoais protegidas por senha.</p>
+
+    {{if .Error}}
+    <div class="alert-error" role="alert">{{.Error}}</div>
+    {{end}}
+
+    <form method="post" action="/login">
+      <input type="hidden" name="next" value="{{.Next}}">
+      <div class="form-group">
+        <label class="form-label" for="password">Senha</label>
+        <input
+          id="password"
+          class="input"
+          type="password"
+          name="password"
+          autocomplete="current-password"
+          required
+          autofocus
+        >
+      </div>
+      <button class="btn btn-primary btn-block" type="submit">Entrar</button>
+    </form>
+  </section>
+</main>
+{{end}}

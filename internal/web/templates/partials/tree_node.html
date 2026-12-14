@@ -1,0 +1,32 @@
+{{define "tree_node"}}
+<li>
+  {{if .Node.Children}}
+    <details class="tree-folder" {{if .Node.Open}}open{{end}}>
+      <summary>
+        <span class="tree-caret">▶</span>
+        <span class="tree-folder-name">{{.Node.Name}}</span>
+        {{if .Node.Note}}
+          <a
+            class="tree-folder-note-link"
+            href="/{{.Node.FullPath}}"
+            title="Abrir nota /{{.Node.FullPath}}"
+          >nota</a>
+        {{end}}
+      </summary>
+      <ul class="tree-children">
+        {{range .Node.Children}}
+          {{template "tree_node" (dict "Node" . "CurrentPath" $.CurrentPath)}}
+        {{end}}
+      </ul>
+    </details>
+  {{else if .Node.Note}}
+    <a
+      class="tree-leaf {{if eq .Node.FullPath $.CurrentPath}}active{{end}}"
+      href="/{{.Node.FullPath}}"
+    >
+      <span class="tree-leaf-name">{{.Node.Note.Title}}</span>
+      <span class="tree-leaf-seg">{{.Node.Name}}</span>
+    </a>
+  {{end}}
+</li>
+{{end}}

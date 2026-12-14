@@ -1,0 +1,41 @@
+{{define "body"}}
+<div class="app-shell">
+  {{template "sidebar" .}}
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="mobile-menu-btn" class="btn btn-ghost mobile-menu-btn" type="button" aria-label="Abrir menu">☰</button>
+        <div class="breadcrumb">
+          <span class="breadcrumb-current">/</span>
+        </div>
+      </div>
+    </header>
+
+    <section class="home-empty">
+      <div class="home-card">
+        <h1>Abrir ou criar nota</h1>
+        <p>Acesse qualquer URL diretamente ou digite o caminho abaixo.</p>
+
+        <form class="home-go-form" data-goto-form>
+          <div class="home-prefix">
+            <span>/</span>
+            <input
+              type="text"
+              placeholder="trabalho/ideias"
+              autocomplete="off"
+              autofocus
+            >
+          </div>
+          <button class="btn btn-primary" type="submit">Abrir</button>
+        </form>
+
+        <div class="home-hints">
+          <span><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> buscar</span>
+          <span><kbd>⌘S</kbd> / <kbd>Ctrl+S</kbd> salvar agora</span>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+{{end}}

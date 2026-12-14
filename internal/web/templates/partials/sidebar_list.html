@@ -1,0 +1,31 @@
+{{define "sidebar_list"}}
+{{if eq (len .Notes) 0}}
+  <div class="sidebar-empty">
+    Nenhuma nota ainda.<br>
+    Digite um caminho acima para criar a primeira.
+  </div>
+{{else if eq .View "tree"}}
+  <ul class="tree-list">
+    {{range .Tree}}
+      {{template "tree_node" (dict "Node" . "CurrentPath" $.CurrentPath)}}
+    {{end}}
+  </ul>
+{{else}}
+  <ul class="note-list">
+    {{range .Notes}}
+      <li>
+        <a
+          class="note-item-link {{if eq .Path $.CurrentPath}}active{{end}}"
+          href="/{{.Path}}"
+        >
+          <div class="note-item-title">{{.Title}}</div>
+          <div class="note-item-meta">
+            <span class="note-item-path">/{{.Path}}</span>
+            <span class="note-item-time">{{formatTime .UpdatedAt}}</span>
+          </div>
+        </a>
+      </li>
+    {{end}}
+  </ul>
+{{end}}
+{{end}}

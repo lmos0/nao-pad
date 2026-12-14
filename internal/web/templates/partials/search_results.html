@@ -1,0 +1,28 @@
+{{define "search_results"}}
+<div class="search-header">
+  {{len .Results}} {{if eq (len .Results) 1}}resultado{{else}}resultados{{end}} para “{{.Query}}”
+</div>
+{{if eq (len .Results) 0}}
+  <div class="sidebar-empty">Nenhuma nota encontrada.</div>
+{{else}}
+  <ul class="note-list">
+    {{range .Results}}
+      <li>
+        <a
+          class="note-item-link {{if eq .Path $.CurrentPath}}active{{end}}"
+          href="/{{.Path}}"
+        >
+          <div class="note-item-title">{{.Title}}</div>
+          <div class="note-item-meta">
+            <span class="note-item-path">/{{.Path}}</span>
+            <span class="note-item-time">{{formatTime .UpdatedAt}}</span>
+          </div>
+          {{if .SnippetHTML}}
+            <div class="search-snippet">{{.SnippetHTML}}</div>
+          {{end}}
+        </a>
+      </li>
+    {{end}}
+  </ul>
+{{end}}
+{{end}}

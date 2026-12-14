@@ -1,0 +1,17 @@
+{{define "base"}}<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.PageTitle}}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  {{if .IncludeAppScripts}}
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+  {{end}}
+</head>
+<body data-current-path="{{.CurrentPath}}" data-view="{{.View}}">
+  {{template "body" .}}
+</body>
+</html>{{end}}

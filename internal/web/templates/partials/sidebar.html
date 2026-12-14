@@ -1,0 +1,73 @@
+{{define "sidebar"}}
+<div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+<aside id="sidebar" class="sidebar" aria-label="Navegação de notas">
+  <div class="sidebar-header">
+    <a class="brand" href="/">
+      <img src="/static/favicon.svg" alt="" width="20" height="20">
+      <span>nao-pad</span>
+    </a>
+    <form method="post" action="/logout">
+      <button type="submit" class="btn btn-ghost" title="Sair">Sair</button>
+    </form>
+  </div>
+
+  <div class="sidebar-controls">
+    <div class="search-box">
+      <input
+        id="search-input"
+        class="search-input"
+        type="search"
+        name="q"
+        placeholder="Buscar notas… (⌘K)"
+        autocomplete="off"
+        hx-get="/_partials/search"
+        hx-trigger="input changed delay:220ms, search"
+        hx-target="#sidebar-content"
+        hx-vals="js:{view: window.naoPadView(), current: document.body.dataset.currentPath || ''}"
+      >
+    </div>
+
+    <form class="new-note-form" data-goto-form>
+      <input
+        class="new-note-input"
+        type="text"
+        placeholder="/caminho/da/nota"
+        aria-label="Abrir ou criar nota pelo caminho"
+        autocomplete="off"
+      >
+      <button class="btn" type="submit">Ir</button>
+    </form>
+
+    <div class="view-tabs" role="tablist" aria-label="Visualização das notas">
+      <button
+        type="button"
+        role="tab"
+        class="view-tab {{if ne .View "tree"}}active{{end}}"
+        data-view-tab="list"
+        hx-get="/_partials/notes?view=list"
+        hx-vals="js:{current: document.body.dataset.currentPath || ''}"
+        hx-target="#sidebar-content"
+      >Recentes</button>
+      <button
+        type="button"
+        role="tab"
+        class="view-tab {{if eq .View "tree"}}active{{end}}"
+        data-view-tab="tree"
+        hx-get="/_partials/notes?view=tree"
+        hx-vals="js:{current: document.body.dataset.currentPath || ''}"
+        hx-target="#sidebar-content"
+      >Árvore</button>
+    </div>
+  </div>
+
+  <div
+    id="sidebar-content"
+    class="sidebar-content"
+    hx-get="/_partials/notes"
+    hx-trigger="notesUpdated from:body"
+    hx-vals="js:{view: window.naoPadView(), current: document.body.dataset.currentPath || ''}"
+  >
+    {{template "sidebar_list" .Sidebar}}
+  </div>
+</aside>
+{{end}}
