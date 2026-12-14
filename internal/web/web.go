@@ -2,7 +2,9 @@ package web
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,21 +27,24 @@ var assetsFS embed.FS
 const (
 	maxNoteBodyBytes = 5 << 20 // 5 MiB
 	viewCookieName   = "naopad_view"
+	modeCookieName   = "naopad_mode"
 )
 
 type Server struct {
-	store     db.Store
-	auth      *auth.Manager
-	templates *templateSet
-	handler   http.Handler
+	store        db.Store
+	auth         *auth.Manager
+	templates    *templateSet
+	assetVersion string
+	handler      http.Handler
 }
 
 type templateSet struct {
-	login         *template.Template
-	home          *template.Template
-	note          *template.Template
-	sidebarList   *template.Template
-	searchResults *template.Template
+	login           *template.Template
+	home            *template.Template
+	note            *template.Template
+	sidebarList     *template.Template
+	searchResults   *template.Template
+	markdownPreview *template.Template
 }
 
 type Breadcrumb struct {
@@ -60,6 +65,7 @@ type BasePageData struct {
 	IncludeAppScripts bool
 	CurrentPath       string
 	View              string
+	AssetVersion      string
 }
 
 type LoginPageData struct {
@@ -75,12 +81,18 @@ type HomePageData struct {
 
 type NotePageData struct {
 	BasePageData
-	Sidebar     SidebarData
-	NotePath    string
-	Content     string
-	Exists      bool
-	UpdatedAt   time.Time
-	Breadcrumbs []Breadcrumb
+	Sidebar      SidebarData
+	NotePath     string
+	Content      string
+	Exists       bool
+	UpdatedAt    time.Time
+	Breadcrumbs  []Breadcrumb
+	Mode         string
+	Preview      PreviewPartialData
+}
+
+type PreviewPartialData struct {
+	HTML template.HTML
 }
 
 type SearchPartialData struct {
@@ -96,9 +108,10 @@ func NewServer(store db.Store, authMgr *auth.Manager) (*Server, error) {
 	}
 
 	s := &Server{
-		store:     store,
-		auth:      authMgr,
-		templates: tmpls,
+		store:        store,
+		auth:         authMgr,
+		templates:    tmpls,
+		assetVersion: computeAssetVersion(),
 	}
 
 	mux := http.NewServeMux()
@@ -119,6 +132,7 @@ func NewServer(store db.Store, authMgr *auth.Manager) (*Server, error) {
 
 	mux.HandleFunc("GET /_partials/notes", s.handlePartialNotes)
 	mux.HandleFunc("GET /_partials/search", s.handlePartialSearch)
+	mux.HandleFunc("POST /_partials/preview", s.handlePartialPreview)
 
 	mux.HandleFunc("PUT /_api/notes/{path...}", s.handleNoteSave)
 	mux.HandleFunc("DELETE /_api/notes/{path...}", s.handleNoteDelete)
@@ -140,6 +154,16 @@ func NewServer(store db.Store, authMgr *auth.Manager) (*Server, error) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
+}
+
+func computeAssetVersion() string {
+	h := sha256.New()
+	for _, name := range []string{"static/style.css", "static/app.js"} {
+		if b, err := assetsFS.ReadFile(name); err == nil {
+			h.Write(b)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:10]
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -194,6 +218,7 @@ func parseTemplates() (*templateSet, error) {
 		"templates/partials/sidebar.html",
 		"templates/partials/sidebar_list.html",
 		"templates/partials/tree_node.html",
+		"templates/partials/markdown_preview.html",
 	)
 	if err != nil {
 		return nil, fmt.Errorf("parse note template: %w", err)
@@ -209,13 +234,18 @@ func parseTemplates() (*templateSet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse search_results template: %w", err)
 	}
+	markdownPreviewTmpl, err := parse("templates/partials/markdown_preview.html")
+	if err != nil {
+		return nil, fmt.Errorf("parse markdown_preview template: %w", err)
+	}
 
 	return &templateSet{
-		login:         loginTmpl,
-		home:          homeTmpl,
-		note:          noteTmpl,
-		sidebarList:   sidebarListTmpl,
-		searchResults: searchResultsTmpl,
+		login:           loginTmpl,
+		home:            homeTmpl,
+		note:            noteTmpl,
+		sidebarList:     sidebarListTmpl,
+		searchResults:   searchResultsTmpl,
+		markdownPreview: markdownPreviewTmpl,
 	}, nil
 }
 
@@ -262,8 +292,11 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, http.StatusOK, s.templates.login, "base", LoginPageData{
-		BasePageData: BasePageData{PageTitle: "Entrar · nao-pad"},
-		Next:         nextTarget,
+		BasePageData: BasePageData{
+			PageTitle:    "Entrar · nao-pad",
+			AssetVersion: s.assetVersion,
+		},
+		Next: nextTarget,
 	})
 }
 
@@ -282,7 +315,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
 		s.render(w, http.StatusTooManyRequests, s.templates.login, "base", LoginPageData{
-			BasePageData: BasePageData{PageTitle: "Entrar · nao-pad"},
+			BasePageData: BasePageData{PageTitle: "Entrar · nao-pad", AssetVersion: s.assetVersion},
 			Next:         nextTarget,
 			Error:        fmt.Sprintf("Muitas tentativas de login. Aguarde %d segundos e tente novamente.", secs),
 		})
@@ -292,7 +325,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	password := r.FormValue("password")
 	if !s.auth.VerifyPassword(password) {
 		s.render(w, http.StatusUnauthorized, s.templates.login, "base", LoginPageData{
-			BasePageData: BasePageData{PageTitle: "Entrar · nao-pad"},
+			BasePageData: BasePageData{PageTitle: "Entrar · nao-pad", AssetVersion: s.assetVersion},
 			Next:         nextTarget,
 			Error:        "Senha incorreta.",
 		})
@@ -354,9 +387,25 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 			PageTitle:         "nao-pad",
 			IncludeAppScripts: true,
 			View:              view,
+			AssetVersion:      s.assetVersion,
 		},
 		Sidebar: sidebar,
 	})
+}
+
+func (s *Server) resolveMode(r *http.Request, hasContent bool) string {
+	if !hasContent {
+		return "edit"
+	}
+	if q := r.URL.Query().Get("mode"); q == "preview" || q == "edit" {
+		return q
+	}
+	if c, err := r.Cookie(modeCookieName); err == nil {
+		if c.Value == "preview" || c.Value == "edit" {
+			return c.Value
+		}
+	}
+	return "edit"
 }
 
 func (s *Server) handleNoteGet(w http.ResponseWriter, r *http.Request) {
@@ -395,12 +444,23 @@ func (s *Server) handleNoteGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mode := s.resolveMode(r, exists && strings.TrimSpace(note.Content) != "")
+	var previewHTML template.HTML
+	if mode == "preview" {
+		previewHTML, err = RenderMarkdown(note.Content)
+		if err != nil {
+			log.Printf("erro ao renderizar markdown da nota %q: %v", notePath, err)
+			mode = "edit"
+		}
+	}
+
 	s.render(w, http.StatusOK, s.templates.note, "base", NotePageData{
 		BasePageData: BasePageData{
 			PageTitle:         note.Title + " · nao-pad",
 			IncludeAppScripts: true,
 			CurrentPath:       notePath,
 			View:              view,
+			AssetVersion:      s.assetVersion,
 		},
 		Sidebar:     sidebar,
 		NotePath:    notePath,
@@ -408,6 +468,8 @@ func (s *Server) handleNoteGet(w http.ResponseWriter, r *http.Request) {
 		Exists:      exists,
 		UpdatedAt:   note.UpdatedAt,
 		Breadcrumbs: buildBreadcrumbs(notePath),
+		Mode:        mode,
+		Preview:     PreviewPartialData{HTML: previewHTML},
 	})
 }
 
@@ -442,6 +504,37 @@ func (s *Server) handlePartialSearch(w http.ResponseWriter, r *http.Request) {
 		Query:       q,
 		CurrentPath: currentPath,
 		Results:     results,
+	})
+}
+
+func (s *Server) handlePartialPreview(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxNoteBodyBytes)
+	var content string
+
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		var req saveNoteRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Corpo JSON inválido", http.StatusBadRequest)
+			return
+		}
+		content = req.Content
+	} else {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Formulário inválido", http.StatusBadRequest)
+			return
+		}
+		content = r.FormValue("content")
+	}
+
+	rendered, err := RenderMarkdown(content)
+	if err != nil {
+		log.Printf("erro ao renderizar preview markdown: %v", err)
+		http.Error(w, "Erro ao renderizar Markdown", http.StatusInternalServerError)
+		return
+	}
+
+	s.render(w, http.StatusOK, s.templates.markdownPreview, "markdown_preview", PreviewPartialData{
+		HTML: rendered,
 	})
 }
 

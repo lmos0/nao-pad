@@ -245,5 +245,86 @@
         }
       });
     }
+
+    // Markdown preview toggle (Editar / Visualizar)
+    var previewEl = document.getElementById("markdown-preview");
+    var editBtn = document.getElementById("mode-edit-btn");
+    var previewBtn = document.getElementById("mode-preview-btn");
+
+    function setEditorMode(mode) {
+      var isPreview = mode === "preview";
+      editor.hidden = isPreview;
+      if (previewEl) previewEl.hidden = !isPreview;
+      if (editBtn) editBtn.classList.toggle("active", !isPreview);
+      if (previewBtn) previewBtn.classList.toggle("active", isPreview);
+      document.cookie =
+        "naopad_mode=" +
+        (isPreview ? "preview" : "edit") +
+        "; path=/; max-age=31536000; SameSite=Strict";
+      if (!isPreview) {
+        editor.focus();
+      }
+    }
+
+    function toggleMarkdownTask(text, targetIndex, checked) {
+      var lines = text.split("\n");
+      var inFence = false;
+      var taskIdx = 0;
+      var taskRe = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/;
+
+      for (var i = 0; i < lines.length; i++) {
+        var trimmed = lines[i].trim();
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence) continue;
+        if (taskRe.test(lines[i])) {
+          if (taskIdx === targetIndex) {
+            lines[i] = lines[i].replace(taskRe, "$1" + (checked ? "x" : " ") + "$3");
+            break;
+          }
+          taskIdx++;
+        }
+      }
+      return lines.join("\n");
+    }
+
+    function enhancePreviewCheckboxes() {
+      if (!previewEl) return;
+      var boxes = previewEl.querySelectorAll('input[type="checkbox"]');
+      boxes.forEach(function (box, idx) {
+        box.disabled = false;
+        box.addEventListener("change", function () {
+          editor.value = toggleMarkdownTask(editor.value, idx, box.checked);
+          saveNow(false);
+        });
+      });
+    }
+
+    if (editBtn && previewBtn && previewEl) {
+      editBtn.addEventListener("click", function () {
+        setEditorMode("edit");
+      });
+
+      previewBtn.addEventListener("click", function () {
+        setEditorMode("preview");
+      });
+
+      previewEl.addEventListener("htmx:afterSwap", enhancePreviewCheckboxes);
+      enhancePreviewCheckboxes();
+
+      // Cmd/Ctrl + E toggles Edit / Markdown Preview
+      document.addEventListener("keydown", function (e) {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "e") {
+          e.preventDefault();
+          if (previewEl.hidden) {
+            previewBtn.click();
+          } else {
+            editBtn.click();
+          }
+        }
+      });
+    }
   }
 })();

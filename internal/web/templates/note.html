@@ -23,6 +23,27 @@
         <span id="save-status" class="save-status {{if .Exists}}saved{{end}}">
           {{if .Exists}}Salvo · {{formatTime .UpdatedAt}}{{else}}Nova nota{{end}}
         </span>
+        <div class="mode-tabs" role="tablist" aria-label="Modo do editor">
+          <button
+            id="mode-edit-btn"
+            type="button"
+            role="tab"
+            class="mode-tab {{if ne .Mode "preview"}}active{{end}}"
+            data-mode-btn="edit"
+            title="Modo edição (⌘E / Ctrl+E)"
+          >Editar</button>
+          <button
+            id="mode-preview-btn"
+            type="button"
+            role="tab"
+            class="mode-tab {{if eq .Mode "preview"}}active{{end}}"
+            data-mode-btn="preview"
+            hx-post="/_partials/preview"
+            hx-include="#note-editor"
+            hx-target="#markdown-preview"
+            title="Visualizar Markdown (⌘E / Ctrl+E)"
+          >Visualizar</button>
+        </div>
         <button
           id="delete-note-btn"
           class="btn btn-danger"
@@ -35,12 +56,21 @@
     <div class="editor-wrap">
       <textarea
         id="note-editor"
+        name="content"
         class="editor"
         data-note-path="{{.NotePath}}"
         placeholder="Comece a escrever… (a primeira linha vira o título da nota)"
         spellcheck="true"
-        autofocus
+        {{if eq .Mode "preview"}}hidden{{else}}autofocus{{end}}
       >{{.Content}}</textarea>
+
+      <div
+        id="markdown-preview"
+        class="preview-wrap"
+        {{if ne .Mode "preview"}}hidden{{end}}
+      >
+        {{template "markdown_preview" .Preview}}
+      </div>
     </div>
   </main>
 </div>

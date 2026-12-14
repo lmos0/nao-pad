@@ -1,0 +1,7 @@
+{{define "markdown_preview"}}
+{{if .HTML}}
+  <article class="md-preview">{{.HTML}}</article>
+{{else}}
+  <div class="md-empty">Nota vazia. Clique em <strong>Editar</strong> para começar a escrever.</div>
+{{end}}
+{{end}}
