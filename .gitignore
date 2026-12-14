@@ -3,3 +3,4 @@ nao-pad
 *.test
 coverage.out
 .DS_Store
+AGENTS.md
