@@ -192,8 +192,34 @@ func (s *PostgresStore) Upsert(ctx context.Context, notePath note.NotePath, cont
 }
 
 func (s *PostgresStore) Delete(ctx context.Context, notePath note.NotePath) error {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM notes WHERE path = $1`, notePath.String()); err != nil {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin delete note: %w", err)
+	}
+	defer func() {
+		// Rollback is a no-op after a successful Commit.
+		_ = tx.Rollback(ctx)
+	}()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM notes WHERE path = $1`, notePath.String()); err != nil {
 		return fmt.Errorf("delete note: %w", err)
+	}
+
+	// Clean up images uploaded for this note unless another note still references them.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM note_images
+		WHERE note_path = $1
+		  AND NOT EXISTS (
+			  SELECT 1
+			  FROM notes
+			  WHERE content LIKE '%/_api/images/' || note_images.id || '%'
+		  )
+	`, notePath.String()); err != nil {
+		return fmt.Errorf("delete orphan note images: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit delete note: %w", err)
 	}
 	return nil
 }

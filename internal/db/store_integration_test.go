@@ -3,8 +3,12 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"strings"
 	"testing"
@@ -123,11 +127,51 @@ func TestPostgresStoreLifecycleAndPortugueseSearch(t *testing.T) {
 		t.Fatalf("expected pathA from unaccent partial search, got %+v", unaccentPartial)
 	}
 
-	// 7. Delete removes the note
+	// 7. Image persistence + orphan cleanup when note is deleted
+	var pngBuf bytes.Buffer
+	imgRect := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	imgRect.Set(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	if err := png.Encode(&pngBuf, imgRect); err != nil {
+		t.Fatalf("encode test png: %v", err)
+	}
+	exclusiveImg, err := note.NewImage(pathA, pngBuf.Bytes(), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("NewImage exclusive failed: %v", err)
+	}
+	sharedImg, err := note.NewImage(pathA, pngBuf.Bytes(), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("NewImage shared failed: %v", err)
+	}
+	if err := store.SaveImage(ctx, exclusiveImg); err != nil {
+		t.Fatalf("SaveImage exclusive failed: %v", err)
+	}
+	if err := store.SaveImage(ctx, sharedImg); err != nil {
+		t.Fatalf("SaveImage shared failed: %v", err)
+	}
+	fetchedImg, err := store.GetImage(ctx, exclusiveImg.ID)
+	if err != nil {
+		t.Fatalf("GetImage failed: %v", err)
+	}
+	if !bytes.Equal(fetchedImg.Data, pngBuf.Bytes()) || fetchedImg.ContentType != "image/png" {
+		t.Fatalf("fetched image mismatch: type=%q len=%d", fetchedImg.ContentType, len(fetchedImg.Data))
+	}
+
+	// Reference sharedImg from pathB so deleting pathA keeps sharedImg alive.
+	if _, err := store.Upsert(ctx, pathB, "# Compras\n![print](/_api/images/"+sharedImg.ID.String()+")"); err != nil {
+		t.Fatalf("Upsert pathB with shared image failed: %v", err)
+	}
+
+	// 8. Delete removes pathA and its exclusive image, preserving sharedImg
 	if err := store.Delete(ctx, pathA); err != nil {
 		t.Fatalf("Delete pathA failed: %v", err)
 	}
 	if _, err := store.Get(ctx, pathA); !errors.Is(err, note.ErrNotFound) {
 		t.Fatalf("Get deleted note error = %v, want note.ErrNotFound", err)
+	}
+	if _, err := store.GetImage(ctx, exclusiveImg.ID); !errors.Is(err, note.ErrNotFound) {
+		t.Fatalf("expected exclusive image to be deleted, got err = %v", err)
+	}
+	if _, err := store.GetImage(ctx, sharedImg.ID); err != nil {
+		t.Fatalf("expected shared image to survive pathA deletion, got err = %v", err)
 	}
 }
