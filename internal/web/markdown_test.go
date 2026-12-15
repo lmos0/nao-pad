@@ -17,7 +17,11 @@ func TestMarkdownRendererGFMAndSanitization(t *testing.T) {
 	input := strings.Join([]string{
 		"# Título Principal",
 		"",
-		"Texto com **negrito**, ~~riscado~~ e [link interno](/outra/nota) e [link externo](https://example.com).",
+		"Texto com **negrito**, <u>sublinhado</u>, **<u>ambos</u>**, ~~riscado~~ e [link interno](/outra/nota) e [link externo](https://example.com).",
+		"",
+		"<u>**negrito dentro do sublinhado**</u>, `<u>literal em código</u>` e <u>sem fechar.",
+		"",
+		"<u onclick=\"alert(1)\" style=\"color:red\">atributos bloqueados</u>",
 		"",
 		"- [x] Tarefa concluída",
 		"- [ ] Tarefa pendente",
@@ -44,6 +48,11 @@ func TestMarkdownRendererGFMAndSanitization(t *testing.T) {
 	mustContain := []string{
 		"<h1>Título Principal</h1>",
 		"<strong>negrito</strong>",
+		"<u>sublinhado</u>",
+		"<strong><u>ambos</u></strong>",
+		"<u><strong>negrito dentro do sublinhado</strong></u>",
+		"<code>&lt;u&gt;literal em código&lt;/u&gt;</code>",
+		"&lt;u&gt;sem fechar.",
 		"<del>riscado</del>",
 		`href="/outra/nota"`,
 		`href="https://example.com"`,
@@ -61,6 +70,8 @@ func TestMarkdownRendererGFMAndSanitization(t *testing.T) {
 	mustNotContain := []string{
 		"<script",
 		"onerror=",
+		"onclick=",
+		"style=",
 		"javascript:alert",
 	}
 	for _, bad := range mustNotContain {

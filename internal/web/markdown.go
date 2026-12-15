@@ -8,8 +8,20 @@ import (
 
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
 	gmhtml "github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
+)
+
+const (
+	underlineOpenTag      = "<u>"
+	underlineCloseTag     = "</u>"
+	underlineParserPrio   = 350 // Higher than RawHTMLParser (400), lower than CodeSpanParser (100).
+	underlineRendererPrio = 500
 )
 
 // MarkdownRenderer converts GitHub-Flavored Markdown into sanitized HTML.
@@ -20,11 +32,13 @@ type MarkdownRenderer struct {
 
 func NewMarkdownRenderer() *MarkdownRenderer {
 	engine := goldmark.New(
-		goldmark.WithExtensions(extension.GFM),
+		goldmark.WithExtensions(extension.GFM, newUnderlineExtension()),
 		goldmark.WithRendererOptions(gmhtml.WithHardWraps()),
 	)
 
 	policy := bluemonday.UGCPolicy()
+	// Allow inline underline tags produced by underlineExtension.
+	policy.AllowElements("u")
 	// Allow GFM task list checkboxes (<input type="checkbox" disabled checked>).
 	policy.AllowAttrs("type").Matching(regexp.MustCompile(`^checkbox$`)).OnElements("input")
 	policy.AllowAttrs("checked", "disabled").OnElements("input")
@@ -51,4 +65,98 @@ func (r *MarkdownRenderer) Render(source string) (template.HTML, error) {
 	}
 	safe := r.sanitizer.SanitizeBytes(buf.Bytes())
 	return template.HTML(safe), nil
+}
+
+var kindUnderline = ast.NewNodeKind("Underline")
+
+type underlineNode struct {
+	ast.BaseInline
+}
+
+func (n *underlineNode) Dump(source []byte, level int) {
+	ast.DumpHelper(n, source, level, nil, nil)
+}
+
+func (n *underlineNode) Kind() ast.NodeKind {
+	return kindUnderline
+}
+
+type underlineDelimiterProcessor struct{}
+
+func (p *underlineDelimiterProcessor) IsDelimiter(b byte) bool {
+	return b == '<'
+}
+
+func (p *underlineDelimiterProcessor) CanOpenCloser(opener, closer *parser.Delimiter) bool {
+	return opener.Processor == p && closer.Processor == p && opener.CanOpen && closer.CanClose
+}
+
+func (p *underlineDelimiterProcessor) OnMatch(_ int) ast.Node {
+	return &underlineNode{}
+}
+
+type underlineParser struct {
+	processor *underlineDelimiterProcessor
+}
+
+func (p *underlineParser) Trigger() []byte {
+	return []byte{'<'}
+}
+
+func (p *underlineParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) ast.Node {
+	line, segment := block.PeekLine()
+	if hasTagPrefix(line, underlineOpenTag) {
+		node := parser.NewDelimiter(true, false, 1, '<', p.processor)
+		node.Segment = segment.WithStop(segment.Start + len(underlineOpenTag))
+		block.Advance(len(underlineOpenTag))
+		pc.PushDelimiter(node)
+		return node
+	}
+	if hasTagPrefix(line, underlineCloseTag) {
+		node := parser.NewDelimiter(false, true, 1, '<', p.processor)
+		node.Segment = segment.WithStop(segment.Start + len(underlineCloseTag))
+		block.Advance(len(underlineCloseTag))
+		pc.PushDelimiter(node)
+		return node
+	}
+	return nil
+}
+
+func hasTagPrefix(line []byte, tag string) bool {
+	return len(line) >= len(tag) && strings.EqualFold(string(line[:len(tag)]), tag)
+}
+
+type underlineHTMLRenderer struct{}
+
+func (r *underlineHTMLRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
+	reg.Register(kindUnderline, r.renderUnderline)
+}
+
+func (r *underlineHTMLRenderer) renderUnderline(
+	w util.BufWriter, _ []byte, _ ast.Node, entering bool,
+) (ast.WalkStatus, error) {
+	tag := underlineCloseTag
+	if entering {
+		tag = underlineOpenTag
+	}
+	if _, err := w.WriteString(tag); err != nil {
+		return ast.WalkStop, err
+	}
+	return ast.WalkContinue, nil
+}
+
+type underlineExtension struct{}
+
+func newUnderlineExtension() goldmark.Extender {
+	return &underlineExtension{}
+}
+
+func (e *underlineExtension) Extend(m goldmark.Markdown) {
+	processor := &underlineDelimiterProcessor{}
+	m.Parser().AddOptions(parser.WithInlineParsers(
+		util.Prioritized(&underlineParser{processor: processor}, underlineParserPrio),
+	))
+	m.Renderer().AddOptions(renderer.WithNodeRenderers(
+		util.Prioritized(&underlineHTMLRenderer{}, underlineRendererPrio),
+	))
 }

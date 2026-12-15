@@ -772,6 +772,11 @@ button, input, textarea {
   color: var(--text-muted);
 }
 
+.md-preview u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* Home empty state */
 .home-empty {
   flex: 1;

@@ -203,11 +203,161 @@
       }, 500);
     });
 
-    // Cmd/Ctrl + S saves immediately
+    var FORMAT_SHORTCUTS = {
+      b: { prefix: "**", suffix: "**" },
+      u: { prefix: "<u>", suffix: "</u>" },
+    };
+
+    function isWrappedBy(text, prefix, suffix) {
+      if (text.length < prefix.length + suffix.length) return false;
+      if (!text.startsWith(prefix) || !text.endsWith(suffix)) return false;
+      var inner = text.slice(prefix.length, text.length - suffix.length);
+      if (prefix === suffix) {
+        return inner.indexOf(prefix) === -1;
+      }
+      return inner.indexOf(prefix) === -1 && inner.indexOf(suffix) === -1;
+    }
+
+    function toggleMultiParagraphFormat(text, prefix, suffix) {
+      var parts = text.split(/(\r?\n[ \t]*\r?\n)/);
+      var allWrapped = true;
+      var hasContent = false;
+
+      for (var i = 0; i < parts.length; i += 2) {
+        var trimmed = parts[i].trim();
+        if (!trimmed) continue;
+        hasContent = true;
+        if (!isWrappedBy(trimmed, prefix, suffix)) {
+          allWrapped = false;
+          break;
+        }
+      }
+      if (!hasContent) return text;
+
+      for (var j = 0; j < parts.length; j += 2) {
+        var block = parts[j];
+        if (!block.trim()) continue;
+        var lead = block.match(/^\s*/)[0];
+        var trail = block.match(/\s*$/)[0];
+        var core = block.slice(lead.length, block.length - trail.length);
+        if (allWrapped) {
+          parts[j] = lead + core.slice(prefix.length, core.length - suffix.length) + trail;
+        } else if (!isWrappedBy(core, prefix, suffix)) {
+          parts[j] = lead + prefix + core + suffix + trail;
+        }
+      }
+      return parts.join("");
+    }
+
+    function computeInlineFormatEdit(value, start, end, prefix, suffix) {
+      var targetStart = start;
+      var targetEnd = end;
+      if (start !== end) {
+        var rawSelected = value.slice(start, end);
+        var leadLen = rawSelected.match(/^\s*/)[0].length;
+        var trailLen = rawSelected.match(/\s*$/)[0].length;
+        if (leadLen + trailLen < rawSelected.length) {
+          targetStart = start + leadLen;
+          targetEnd = end - trailLen;
+        }
+      }
+
+      var selected = value.slice(targetStart, targetEnd);
+      if (/\r?\n[ \t]*\r?\n/.test(selected)) {
+        var multi = toggleMultiParagraphFormat(selected, prefix, suffix);
+        return {
+          replaceStart: targetStart,
+          replaceEnd: targetEnd,
+          replacement: multi,
+          selectionStart: targetStart,
+          selectionEnd: targetStart + multi.length,
+        };
+      }
+
+      var before = value.slice(Math.max(0, targetStart - prefix.length), targetStart);
+      var after = value.slice(targetEnd, targetEnd + suffix.length);
+      if (before === prefix && after === suffix) {
+        return {
+          replaceStart: targetStart - prefix.length,
+          replaceEnd: targetEnd + suffix.length,
+          replacement: selected,
+          selectionStart: targetStart - prefix.length,
+          selectionEnd: targetEnd - prefix.length,
+        };
+      }
+
+      if (isWrappedBy(selected, prefix, suffix)) {
+        var unwrapped = selected.slice(prefix.length, selected.length - suffix.length);
+        return {
+          replaceStart: targetStart,
+          replaceEnd: targetEnd,
+          replacement: unwrapped,
+          selectionStart: targetStart,
+          selectionEnd: targetStart + unwrapped.length,
+        };
+      }
+
+      return {
+        replaceStart: targetStart,
+        replaceEnd: targetEnd,
+        replacement: prefix + selected + suffix,
+        selectionStart: targetStart + prefix.length,
+        selectionEnd: targetEnd + prefix.length,
+      };
+    }
+
+    function applyTextareaEdit(textarea, edit) {
+      var scrollTop = textarea.scrollTop;
+      var expected =
+        textarea.value.slice(0, edit.replaceStart) +
+        edit.replacement +
+        textarea.value.slice(edit.replaceEnd);
+
+      textarea.focus();
+      textarea.setSelectionRange(edit.replaceStart, edit.replaceEnd);
+
+      var applied = false;
+      try {
+        if (edit.replacement === "") {
+          applied = document.execCommand("delete");
+        } else {
+          applied = document.execCommand("insertText", false, edit.replacement);
+        }
+      } catch (_) {
+        applied = false;
+      }
+
+      if (!applied || textarea.value !== expected) {
+        textarea.setRangeText(edit.replacement, edit.replaceStart, edit.replaceEnd);
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+
+      textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+      textarea.scrollTop = scrollTop;
+    }
+
+    // Editor shortcuts: Cmd/Ctrl + S (save), Cmd/Ctrl + B (bold), Cmd/Ctrl + U (underline)
     editor.addEventListener("keydown", function (e) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      if (e.isComposing || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) {
+        return;
+      }
+      var key = e.key.toLowerCase();
+      if (key === "s") {
         e.preventDefault();
         saveNow(false);
+        return;
+      }
+      var format = FORMAT_SHORTCUTS[key];
+      if (format) {
+        e.preventDefault();
+        var edit = computeInlineFormatEdit(
+          editor.value,
+          editor.selectionStart,
+          editor.selectionEnd,
+          format.prefix,
+          format.suffix
+        );
+        applyTextareaEdit(editor, edit);
       }
     });
 
