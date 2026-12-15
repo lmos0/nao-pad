@@ -361,6 +361,233 @@
       }
     });
 
+    // Image paste (Cmd/Ctrl + V) and drag & drop upload
+    var MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+    var ALLOWED_IMAGE_TYPES = {
+      "image/png": true,
+      "image/jpeg": true,
+      "image/webp": true,
+      "image/gif": true,
+    };
+    var IMAGE_FILENAME_RE = /^[^\r\n]+\.(?:png|jpe?g|webp|gif)$/i;
+    var uploadSeq = 0;
+
+    function looksLikeImageFilename(text) {
+      return IMAGE_FILENAME_RE.test(text.trim());
+    }
+
+    function sanitizeImageAlt(filename) {
+      if (!filename) return "imagem";
+      var base = filename.replace(/\.[^.]+$/, "").trim();
+      var lower = base.toLowerCase();
+      if (!base || lower === "image" || lower === "blob" || lower === "pasted image") {
+        return "imagem";
+      }
+      var cleaned = base.replace(/[\[\]()\r\n]/g, "").trim();
+      return cleaned || "imagem";
+    }
+
+    function extractClipboardImages(clipboardData) {
+      if (!clipboardData) return [];
+      var images = [];
+      if (clipboardData.items) {
+        for (var i = 0; i < clipboardData.items.length; i++) {
+          var item = clipboardData.items[i];
+          if (item.kind === "file" && item.type && item.type.indexOf("image/") === 0) {
+            var file = item.getAsFile();
+            if (file) images.push(file);
+          }
+        }
+      }
+      if (images.length === 0 && clipboardData.files) {
+        for (var j = 0; j < clipboardData.files.length; j++) {
+          var f = clipboardData.files[j];
+          if (f.type && f.type.indexOf("image/") === 0) {
+            images.push(f);
+          }
+        }
+      }
+      return images;
+    }
+
+    function replacePlaceholderInEditor(placeholder, replacement) {
+      var idx = editor.value.indexOf(placeholder);
+      if (idx === -1) return;
+
+      var curStart = editor.selectionStart;
+      var curEnd = editor.selectionEnd;
+      var placeholderEnd = idx + placeholder.length;
+      var delta = replacement.length - placeholder.length;
+      var nextStart = curStart;
+      var nextEnd = curEnd;
+
+      if (curStart >= idx && curEnd <= placeholderEnd) {
+        nextStart = idx + replacement.length;
+        nextEnd = nextStart;
+      } else {
+        if (curStart > placeholderEnd) nextStart = curStart + delta;
+        if (curEnd > placeholderEnd) nextEnd = curEnd + delta;
+      }
+
+      applyTextareaEdit(editor, {
+        replaceStart: idx,
+        replaceEnd: placeholderEnd,
+        replacement: replacement,
+        selectionStart: Math.max(0, nextStart),
+        selectionEnd: Math.max(0, nextEnd),
+      });
+    }
+
+    function validateClientImageFile(file) {
+      var mime = (file.type || "").toLowerCase();
+      if (mime && !ALLOWED_IMAGE_TYPES[mime]) {
+        return "Formato não suportado (use PNG, JPEG, WebP ou GIF)";
+      }
+      if (typeof file.size === "number" && file.size > MAX_IMAGE_BYTES) {
+        return "Imagem excede o limite de 5 MB";
+      }
+      return "";
+    }
+
+    async function uploadSingleImage(file, addLeadingNewline) {
+      var validationError = validateClientImageFile(file);
+      if (validationError) {
+        setStatus(validationError, "error");
+        return false;
+      }
+
+      var token = "upload-" + ++uploadSeq + "-" + Date.now();
+      var placeholder = "![Enviando imagem…](" + token + ")";
+      var prefix = addLeadingNewline ? "\n" : "";
+      var start = editor.selectionStart;
+      var end = editor.selectionEnd;
+
+      applyTextareaEdit(editor, {
+        replaceStart: start,
+        replaceEnd: end,
+        replacement: prefix + placeholder,
+        selectionStart: start + prefix.length + placeholder.length,
+        selectionEnd: start + prefix.length + placeholder.length,
+      });
+      setStatus("Enviando imagem…", "saving");
+
+      var formData = new FormData();
+      formData.append("image", file, file.name || "imagem.png");
+      formData.append("note_path", notePath);
+
+      try {
+        var res = await fetch("/_api/images", {
+          method: "POST",
+          body: formData,
+        });
+
+        if (res.status === 401) {
+          replacePlaceholderInEditor(placeholder, "");
+          setStatus("Sessão expirada — faça login novamente", "error");
+          return false;
+        }
+        if (!res.ok) {
+          replacePlaceholderInEditor(placeholder, "");
+          var message = "Erro ao enviar imagem";
+          try {
+            var errPayload = await res.json();
+            if (errPayload && errPayload.error) {
+              message = errPayload.error;
+            }
+          } catch (_) {}
+          setStatus(message, "error");
+          return false;
+        }
+
+        var data = await res.json();
+        var alt = sanitizeImageAlt(file.name);
+        replacePlaceholderInEditor(placeholder, "![" + alt + "](" + data.url + ")");
+        return true;
+      } catch (_) {
+        replacePlaceholderInEditor(placeholder, "");
+        setStatus("Sem conexão ao enviar imagem", "error");
+        return false;
+      }
+    }
+
+    async function uploadImageFiles(files) {
+      var uploadedAny = false;
+      for (var i = 0; i < files.length; i++) {
+        var ok = await uploadSingleImage(files[i], i > 0);
+        if (ok) uploadedAny = true;
+      }
+      if (uploadedAny) {
+        await saveNow(false);
+      }
+    }
+
+    editor.addEventListener("paste", function (e) {
+      var imageFiles = extractClipboardImages(e.clipboardData);
+      if (imageFiles.length === 0) return;
+
+      var plainText = e.clipboardData ? e.clipboardData.getData("text/plain") || "" : "";
+      if (plainText.trim() !== "" && !looksLikeImageFilename(plainText)) {
+        return;
+      }
+
+      e.preventDefault();
+      uploadImageFiles(imageFiles);
+    });
+
+    function hasFileTransfer(e) {
+      if (!e.dataTransfer || !e.dataTransfer.types) return false;
+      for (var i = 0; i < e.dataTransfer.types.length; i++) {
+        if (e.dataTransfer.types[i] === "Files") return true;
+      }
+      return false;
+    }
+
+    var dragDepth = 0;
+
+    editor.addEventListener("dragenter", function (e) {
+      if (!hasFileTransfer(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      editor.classList.add("drag-over");
+    });
+
+    editor.addEventListener("dragover", function (e) {
+      if (!hasFileTransfer(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      editor.classList.add("drag-over");
+    });
+
+    editor.addEventListener("dragleave", function () {
+      if (dragDepth > 0) dragDepth--;
+      if (dragDepth === 0) {
+        editor.classList.remove("drag-over");
+      }
+    });
+
+    editor.addEventListener("drop", function (e) {
+      dragDepth = 0;
+      editor.classList.remove("drag-over");
+      if (!hasFileTransfer(e)) return;
+      e.preventDefault();
+
+      var dropped = e.dataTransfer.files || [];
+      var imageFiles = [];
+      for (var i = 0; i < dropped.length; i++) {
+        var f = dropped[i];
+        var isImageMime = f.type && f.type.indexOf("image/") === 0;
+        if (isImageMime || (!f.type && looksLikeImageFilename(f.name || ""))) {
+          imageFiles.push(f);
+        }
+      }
+
+      if (imageFiles.length === 0) {
+        setStatus("Apenas imagens (PNG, JPEG, WebP ou GIF) são suportadas", "error");
+        return;
+      }
+      uploadImageFiles(imageFiles);
+    });
+
     // Flush unsaved changes when leaving/hiding the tab
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "hidden" && editor.value !== lastSavedContent) {
@@ -440,7 +667,7 @@
       return lines.join("\n");
     }
 
-    function enhancePreviewCheckboxes() {
+    function enhancePreview() {
       if (!previewEl) return;
       var boxes = previewEl.querySelectorAll('input[type="checkbox"]');
       boxes.forEach(function (box, idx) {
@@ -448,6 +675,15 @@
         box.addEventListener("change", function () {
           editor.value = toggleMarkdownTask(editor.value, idx, box.checked);
           saveNow(false);
+        });
+      });
+
+      var images = previewEl.querySelectorAll("img");
+      images.forEach(function (img) {
+        if (img.closest("a")) return;
+        img.title = "Abrir imagem em tamanho original";
+        img.addEventListener("click", function () {
+          window.open(img.src, "_blank", "noopener,noreferrer");
         });
       });
     }
@@ -461,8 +697,8 @@
         setEditorMode("preview");
       });
 
-      previewEl.addEventListener("htmx:afterSwap", enhancePreviewCheckboxes);
-      enhancePreviewCheckboxes();
+      previewEl.addEventListener("htmx:afterSwap", enhancePreview);
+      enhancePreview();
 
       // Cmd/Ctrl + E toggles Edit / Markdown Preview
       document.addEventListener("keydown", function (e) {

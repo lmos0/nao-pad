@@ -614,6 +614,12 @@ button, input, textarea {
   color: var(--text-subtle);
 }
 
+.editor.drag-over {
+  background: var(--accent-soft);
+  outline: 2px dashed var(--accent);
+  outline-offset: -8px;
+}
+
 /* Markdown preview */
 .preview-wrap {
   flex: 1;
@@ -763,9 +769,13 @@ button, input, textarea {
 }
 
 .md-preview img {
+  display: block;
   max-width: 100%;
   height: auto;
+  margin: 1em 0;
+  border: 1px solid var(--border);
   border-radius: 6px;
+  cursor: zoom-in;
 }
 
 .md-preview del {
