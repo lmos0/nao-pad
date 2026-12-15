@@ -667,6 +667,240 @@
       return lines.join("\n");
     }
 
+    var MIN_IMAGE_DISPLAY_WIDTH = 80;
+
+    function skipInlineCodeSpan(line, startPos) {
+      var ticks = 0;
+      while (startPos + ticks < line.length && line[startPos + ticks] === "`") {
+        ticks++;
+      }
+      var i = startPos + ticks;
+      while (i < line.length) {
+        if (line[i] === "`") {
+          var run = 0;
+          while (i + run < line.length && line[i + run] === "`") {
+            run++;
+          }
+          if (run === ticks) {
+            return i + run;
+          }
+          i += run;
+          continue;
+        }
+        i++;
+      }
+      return startPos + ticks;
+    }
+
+    function findClosingBracket(line, startPos) {
+      var depth = 0;
+      for (var i = startPos; i < line.length; i++) {
+        if (line[i] === "\\") {
+          i++;
+          continue;
+        }
+        if (line[i] === "[") {
+          depth++;
+        } else if (line[i] === "]") {
+          if (depth === 0) return i;
+          depth--;
+        }
+      }
+      return -1;
+    }
+
+    function findClosingParen(line, startPos) {
+      var depth = 0;
+      for (var i = startPos; i < line.length; i++) {
+        if (line[i] === "\\") {
+          i++;
+          continue;
+        }
+        if (line[i] === "(") {
+          depth++;
+        } else if (line[i] === ")") {
+          if (depth === 0) return i;
+          depth--;
+        }
+      }
+      return -1;
+    }
+
+    function updateMarkdownImageWidth(text, targetIndex, width) {
+      var lines = text.split("\n");
+      var inFence = false;
+      var imgIdx = 0;
+
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        var trimmed = line.trim();
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence) continue;
+
+        var pos = 0;
+        while (pos < line.length) {
+          if (line[pos] === "\\") {
+            pos += 2;
+            continue;
+          }
+          if (line[pos] === "`") {
+            pos = skipInlineCodeSpan(line, pos);
+            continue;
+          }
+          if (line[pos] === "!" && line[pos + 1] === "[") {
+            var closeBracket = findClosingBracket(line, pos + 2);
+            if (closeBracket !== -1 && line[closeBracket + 1] === "(") {
+              var closeParen = findClosingParen(line, closeBracket + 2);
+              if (closeParen !== -1) {
+                if (imgIdx === targetIndex) {
+                  var alt = line.slice(pos + 2, closeBracket);
+                  var baseAlt = alt.replace(/\|\d+$/, "");
+                  var nextAlt = width === null ? baseAlt : baseAlt + "|" + width;
+                  lines[i] = line.slice(0, pos + 2) + nextAlt + line.slice(closeBracket);
+                  return lines.join("\n");
+                }
+                imgIdx++;
+                pos = closeParen + 1;
+                continue;
+              }
+            }
+          }
+          pos++;
+        }
+      }
+      return text;
+    }
+
+    function getPreviewMaxImageWidth() {
+      var container = (previewEl && previewEl.querySelector(".md-preview")) || previewEl;
+      if (!container) return 800;
+      var styles = window.getComputedStyle ? window.getComputedStyle(container) : null;
+      var padLeft = styles ? parseFloat(styles.paddingLeft) || 0 : 0;
+      var padRight = styles ? parseFloat(styles.paddingRight) || 0 : 0;
+      var inner = Math.floor(container.clientWidth - padLeft - padRight);
+      return inner > MIN_IMAGE_DISPLAY_WIDTH ? inner : 800;
+    }
+
+    function attachResizableImage(img, idx) {
+      var parent = img.parentNode;
+      if (!parent || img.closest("a") || parent.classList.contains("md-img-frame")) {
+        return;
+      }
+
+      var frame = document.createElement("span");
+      frame.className = "md-img-frame";
+      parent.insertBefore(frame, img);
+      frame.appendChild(img);
+
+      var badge = document.createElement("span");
+      badge.className = "md-img-size-badge";
+      badge.setAttribute("aria-hidden", "true");
+      frame.appendChild(badge);
+
+      var justResizedAt = 0;
+
+      img.title = "Clique para abrir em tamanho original · Arraste os cantos para redimensionar";
+      img.addEventListener("click", function () {
+        if (Date.now() - justResizedAt < 250) return;
+        window.open(img.src, "_blank", "noopener,noreferrer");
+      });
+
+      ["nw", "ne", "sw", "se"].forEach(function (corner) {
+        var handle = document.createElement("button");
+        handle.type = "button";
+        handle.className = "md-img-handle md-img-handle-" + corner;
+        handle.setAttribute("aria-label", "Redimensionar imagem");
+        handle.title = "Arraste para redimensionar (duplo clique para restaurar)";
+        handle.dataset.corner = corner;
+        frame.appendChild(handle);
+
+        var isLeft = corner === "nw" || corner === "sw";
+        var isTop = corner === "nw" || corner === "ne";
+
+        handle.addEventListener("click", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+
+        handle.addEventListener("dblclick", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          img.removeAttribute("width");
+          img.style.width = "";
+          editor.value = updateMarkdownImageWidth(editor.value, idx, null);
+          saveNow(false);
+        });
+
+        handle.addEventListener("pointerdown", function (e) {
+          if (e.pointerType === "mouse" && e.button !== 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+
+          var rect = img.getBoundingClientRect();
+          var startWidth = rect.width || img.naturalWidth || 300;
+          var startHeight = rect.height || img.naturalHeight || startWidth;
+          var aspectRatio = startHeight > 0 ? startWidth / startHeight : 1;
+          var startX = e.clientX;
+          var startY = e.clientY;
+          var maxWidth = getPreviewMaxImageWidth();
+          var signX = isLeft ? -1 : 1;
+          var signY = isTop ? -1 : 1;
+          var currentWidth = Math.round(startWidth);
+          var moved = false;
+
+          if (handle.setPointerCapture) {
+            try {
+              handle.setPointerCapture(e.pointerId);
+            } catch (_) {}
+          }
+
+          frame.classList.add("resizing");
+          badge.textContent = currentWidth + "px";
+          document.body.style.userSelect = "none";
+
+          function onPointerMove(moveEvent) {
+            var deltaX = (moveEvent.clientX - startX) * signX;
+            var deltaY = (moveEvent.clientY - startY) * signY * aspectRatio;
+            var delta = Math.abs(deltaX) >= Math.abs(deltaY) ? deltaX : deltaY;
+            var nextWidth = Math.round(
+              Math.min(maxWidth, Math.max(MIN_IMAGE_DISPLAY_WIDTH, startWidth + delta))
+            );
+            img.setAttribute("width", String(nextWidth));
+            img.style.width = nextWidth + "px";
+            badge.textContent = nextWidth + "px";
+            currentWidth = nextWidth;
+            moved = true;
+          }
+
+          function finishResize() {
+            window.removeEventListener("pointermove", onPointerMove);
+            window.removeEventListener("pointerup", finishResize);
+            window.removeEventListener("pointercancel", finishResize);
+            if (handle.releasePointerCapture) {
+              try {
+                handle.releasePointerCapture(e.pointerId);
+              } catch (_) {}
+            }
+            frame.classList.remove("resizing");
+            document.body.style.userSelect = "";
+
+            if (moved && currentWidth !== Math.round(startWidth)) {
+              justResizedAt = Date.now();
+              editor.value = updateMarkdownImageWidth(editor.value, idx, currentWidth);
+              saveNow(false);
+            }
+          }
+
+          window.addEventListener("pointermove", onPointerMove);
+          window.addEventListener("pointerup", finishResize);
+          window.addEventListener("pointercancel", finishResize);
+        });
+      });
+    }
+
     function enhancePreview() {
       if (!previewEl) return;
       var boxes = previewEl.querySelectorAll('input[type="checkbox"]');
@@ -679,12 +913,8 @@
       });
 
       var images = previewEl.querySelectorAll("img");
-      images.forEach(function (img) {
-        if (img.closest("a")) return;
-        img.title = "Abrir imagem em tamanho original";
-        img.addEventListener("click", function () {
-          window.open(img.src, "_blank", "noopener,noreferrer");
-        });
+      images.forEach(function (img, idx) {
+        attachResizableImage(img, idx);
       });
     }
 

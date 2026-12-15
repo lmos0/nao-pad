@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"html/template"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/microcosm-cc/bluemonday"
@@ -22,6 +23,9 @@ const (
 	underlineCloseTag     = "</u>"
 	underlineParserPrio   = 350 // Higher than RawHTMLParser (400), lower than CodeSpanParser (100).
 	underlineRendererPrio = 500
+	imageSizePrio         = 500
+	minImageDisplayWidth  = 40
+	maxImageDisplayWidth  = 2400
 )
 
 // MarkdownRenderer converts GitHub-Flavored Markdown into sanitized HTML.
@@ -32,13 +36,15 @@ type MarkdownRenderer struct {
 
 func NewMarkdownRenderer() *MarkdownRenderer {
 	engine := goldmark.New(
-		goldmark.WithExtensions(extension.GFM, newUnderlineExtension()),
+		goldmark.WithExtensions(extension.GFM, newUnderlineExtension(), newImageSizeExtension()),
 		goldmark.WithRendererOptions(gmhtml.WithHardWraps()),
 	)
 
 	policy := bluemonday.UGCPolicy()
 	// Allow inline underline tags produced by underlineExtension.
 	policy.AllowElements("u")
+	// Allow safe integer display width on images (e.g. ![imagem|420](/_api/images/...)).
+	policy.AllowAttrs("width").Matching(regexp.MustCompile(`^[0-9]{2,4}$`)).OnElements("img")
 	// Allow GFM task list checkboxes (<input type="checkbox" disabled checked>).
 	policy.AllowAttrs("type").Matching(regexp.MustCompile(`^checkbox$`)).OnElements("input")
 	policy.AllowAttrs("checked", "disabled").OnElements("input")
@@ -158,5 +164,77 @@ func (e *underlineExtension) Extend(m goldmark.Markdown) {
 	))
 	m.Renderer().AddOptions(renderer.WithNodeRenderers(
 		util.Prioritized(&underlineHTMLRenderer{}, underlineRendererPrio),
+	))
+}
+
+type imageSizeTransformer struct{}
+
+func (t *imageSizeTransformer) Transform(doc *ast.Document, reader text.Reader, _ parser.Context) {
+	source := reader.Source()
+	// Callback never returns an error.
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		imgNode, ok := node.(*ast.Image)
+		if !ok {
+			return ast.WalkContinue, nil
+		}
+		applyTrailingImageWidth(imgNode, source)
+		return ast.WalkContinue, nil
+	})
+}
+
+func applyTrailingImageWidth(imgNode *ast.Image, source []byte) {
+	lastText, ok := imgNode.LastChild().(*ast.Text)
+	if !ok {
+		return
+	}
+	raw := string(lastText.Segment.Value(source))
+	trimmedLen, width, ok := parseTrailingImageWidth(raw)
+	if !ok {
+		return
+	}
+	lastText.Segment = lastText.Segment.WithStop(lastText.Segment.Start + trimmedLen)
+	imgNode.SetAttributeString("width", strconv.Itoa(width))
+}
+
+func parseTrailingImageWidth(raw string) (int, int, bool) {
+	pipeIdx := strings.LastIndexByte(raw, '|')
+	if pipeIdx < 0 || pipeIdx == len(raw)-1 {
+		return 0, 0, false
+	}
+	digits := raw[pipeIdx+1:]
+	if !isAllASCIIDigits(digits) {
+		return 0, 0, false
+	}
+	width, err := strconv.Atoi(digits)
+	if err != nil || width < minImageDisplayWidth || width > maxImageDisplayWidth {
+		return 0, 0, false
+	}
+	return pipeIdx, width, true
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+type imageSizeExtension struct{}
+
+func newImageSizeExtension() goldmark.Extender {
+	return &imageSizeExtension{}
+}
+
+func (e *imageSizeExtension) Extend(m goldmark.Markdown) {
+	m.Parser().AddOptions(parser.WithASTTransformers(
+		util.Prioritized(&imageSizeTransformer{}, imageSizePrio),
 	))
 }

@@ -21,6 +21,8 @@ func TestMarkdownRendererGFMAndSanitization(t *testing.T) {
 		"",
 		"<u>**negrito dentro do sublinhado**</u>, `<u>literal em código</u>` e <u>sem fechar.",
 		"",
+		"![print|420](/_api/images/0123456789abcdef0123456789abcdef) ![|300](/_api/images/abcdef0123456789abcdef0123456789) ![ignorado|99999](/_api/images/11111111111111111111111111111111)",
+		"",
 		"<u onclick=\"alert(1)\" style=\"color:red\">atributos bloqueados</u>",
 		"",
 		"- [x] Tarefa concluída",
@@ -53,6 +55,9 @@ func TestMarkdownRendererGFMAndSanitization(t *testing.T) {
 		"<u><strong>negrito dentro do sublinhado</strong></u>",
 		"<code>&lt;u&gt;literal em código&lt;/u&gt;</code>",
 		"&lt;u&gt;sem fechar.",
+		`<img src="/_api/images/0123456789abcdef0123456789abcdef" alt="print" width="420">`,
+		`<img src="/_api/images/abcdef0123456789abcdef0123456789" alt="" width="300">`,
+		`<img src="/_api/images/11111111111111111111111111111111">`,
 		"<del>riscado</del>",
 		`href="/outra/nota"`,
 		`href="https://example.com"`,
@@ -73,6 +78,7 @@ func TestMarkdownRendererGFMAndSanitization(t *testing.T) {
 		"onclick=",
 		"style=",
 		"javascript:alert",
+		`width="99999"`,
 	}
 	for _, bad := range mustNotContain {
 		if strings.Contains(strings.ToLower(htmlStr), bad) {
