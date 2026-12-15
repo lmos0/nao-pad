@@ -38,18 +38,27 @@ type NoteStore interface {
 	Search(ctx context.Context, query string) ([]note.SearchResult, error)
 }
 
+// ImageStore defines the minimal persistence contract for note images.
+type ImageStore interface {
+	SaveImage(ctx context.Context, img *note.Image) error
+	GetImage(ctx context.Context, id note.ImageID) (*note.Image, error)
+}
+
 type ServerOptions struct {
 	Logger   *slog.Logger
 	Clock    func() time.Time
 	Markdown *MarkdownRenderer
+	Images   ImageStore
 }
 
 type Server struct {
 	store        NoteStore
+	images       ImageStore
 	auth         *auth.Manager
 	markdown     *MarkdownRenderer
 	templates    *templateSet
 	logger       *slog.Logger
+	clock        func() time.Time
 	assetVersion string
 	handler      http.Handler
 }
@@ -69,6 +78,12 @@ func NewServer(store NoteStore, authManager *auth.Manager, opts ServerOptions) (
 	if markdown == nil {
 		markdown = NewMarkdownRenderer()
 	}
+	images := opts.Images
+	if images == nil {
+		if candidate, ok := store.(ImageStore); ok {
+			images = candidate
+		}
+	}
 
 	templates, err := parseTemplates(clock)
 	if err != nil {
@@ -77,10 +92,12 @@ func NewServer(store NoteStore, authManager *auth.Manager, opts ServerOptions) (
 
 	server := &Server{
 		store:        store,
+		images:       images,
 		auth:         authManager,
 		markdown:     markdown,
 		templates:    templates,
 		logger:       logger,
+		clock:        clock,
 		assetVersion: computeAssetVersion(),
 	}
 
@@ -123,6 +140,8 @@ func (s *Server) buildMux() (*http.ServeMux, error) {
 
 	mux.HandleFunc("PUT /_api/notes/{path...}", s.handleNoteSave)
 	mux.HandleFunc("DELETE /_api/notes/{path...}", s.handleNoteDelete)
+	mux.HandleFunc("POST /_api/images", s.handleImageUpload)
+	mux.HandleFunc("GET /_api/images/{id}", s.handleImageGet)
 
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/static/favicon.svg", http.StatusMovedPermanently)

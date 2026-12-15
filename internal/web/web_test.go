@@ -18,9 +18,10 @@ import (
 )
 
 type memoryStore struct {
-	mu    sync.RWMutex
-	notes map[string]*note.Note
-	clock func() time.Time
+	mu     sync.RWMutex
+	notes  map[string]*note.Note
+	images map[string]*note.Image
+	clock  func() time.Time
 }
 
 func newMemoryStore(clock func() time.Time) *memoryStore {
@@ -28,8 +29,9 @@ func newMemoryStore(clock func() time.Time) *memoryStore {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	return &memoryStore{
-		notes: make(map[string]*note.Note),
-		clock: clock,
+		notes:  make(map[string]*note.Note),
+		images: make(map[string]*note.Image),
+		clock:  clock,
 	}
 }
 
@@ -62,7 +64,44 @@ func (m *memoryStore) Delete(_ context.Context, notePath note.NotePath) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.notes, notePath.String())
+	for id, img := range m.images {
+		if img.NotePath != notePath {
+			continue
+		}
+		referenced := false
+		needle := "/_api/images/" + id
+		for _, item := range m.notes {
+			if strings.Contains(item.Content, needle) {
+				referenced = true
+				break
+			}
+		}
+		if !referenced {
+			delete(m.images, id)
+		}
+	}
 	return nil
+}
+
+func (m *memoryStore) SaveImage(_ context.Context, img *note.Image) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	copied := *img
+	copied.Data = append([]byte(nil), img.Data...)
+	m.images[img.ID.String()] = &copied
+	return nil
+}
+
+func (m *memoryStore) GetImage(_ context.Context, id note.ImageID) (*note.Image, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	found, ok := m.images[id.String()]
+	if !ok {
+		return nil, note.ErrNotFound
+	}
+	copied := *found
+	copied.Data = append([]byte(nil), found.Data...)
+	return &copied, nil
 }
 
 func (m *memoryStore) List(_ context.Context) ([]note.Summary, error) {

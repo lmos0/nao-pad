@@ -27,7 +27,7 @@ const (
 	startupTimeout            = 20 * time.Second
 	shutdownTimeout           = 10 * time.Second
 	httpReadHeaderTimeout     = 5 * time.Second
-	httpReadTimeout           = 15 * time.Second
+	httpReadTimeout           = 30 * time.Second
 	httpWriteTimeout          = 30 * time.Second
 	httpIdleTimeout           = 60 * time.Second
 )
@@ -127,6 +127,7 @@ func runServer(logger *slog.Logger) error {
 		Logger:   logger,
 		Clock:    clock,
 		Markdown: web.NewMarkdownRenderer(),
+		Images:   store,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize web server: %w", err)
